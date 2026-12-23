@@ -29,14 +29,15 @@ def _run(args: argparse.Namespace) -> int:
     trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
     frames = Path("runs") / "frames" / stamp
     counter = {"n": 0}
+    model_log = ModelLog(run_id=stamp)
 
     def capture() -> Path:
         counter["n"] += 1
         png = observe.capture(frames / f"f{counter['n']:04d}.png")
+        model_log.note_capture(png)
         print(f"frame: {png} ({'x'.join(map(str, observe.screen_size(png)))})")
         return png
 
-    model_log = ModelLog(run_id=stamp)
     calls = {"n": 0}
 
     def chat(messages: list[dict]) -> str:

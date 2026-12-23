@@ -12,6 +12,10 @@ from .commands import Command, parse
 from .prompt import SYSTEM, SYSTEM_LIVE, task_message
 from .provider import image_part
 
+# Wait after an executed command so the desktop applies it and repaints
+# before the post-action screenshot is taken.
+SETTLE_S = 0.5
+
 
 @dataclass
 class Turn:
@@ -104,6 +108,7 @@ def run(
                     return result
                 png = None
                 if capture is not None and cmd.ok:
+                    time.sleep(SETTLE_S)
                     png = capture()
                     record({"turn": n, "kind": "frame", "path": str(png)})
                 results.append((obs, png))

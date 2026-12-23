@@ -128,6 +128,37 @@ def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Pat
     assert '"kind": "frame"' in trace
 
 
+def test_settle_wait_before_each_post_action_frame(tmp_path: Path, monkeypatch):
+    events = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: events.append(("sleep", s)))
+
+    def capture():
+        events.append(("capture", None))
+        png = tmp_path / "f.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        return png
+
+    replies = iter(["click 1 2\npress return", 'done "ok"'])
+    brain.run("t", lambda m: next(replies), lambda cmd: "executed", max_turns=3, capture=capture)
+    assert events == [("sleep", 0.5), ("capture", None)] * 2
+
+
+def test_no_settle_without_capture(monkeypatch):
+    slept = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
+    replies = iter(["press return", 'done "ok"'])
+    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=3)
+    assert slept == []
+
+
+def test_no_settle_for_failed_or_done_commands(tmp_path: Path, monkeypatch):
+    slept = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
+    replies = iter(['click a b\ndone "nothing"'])
+    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=lambda: tmp_path / "f.png")
+    assert slept == []
+
+
 def test_done_and_errors_are_not_followed_by_a_capture(tmp_path: Path):
     pngs = []
 
