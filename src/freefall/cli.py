@@ -110,7 +110,7 @@ def _run(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             trace_path=session.trace,
             capture=session.capture if (args.live or args.observe) else None,
-            initial_frame=args.observe,
+            initial_frame=args.live or args.observe,
             live=args.live,
         )
     except provider.ProviderError as exc:
@@ -148,7 +148,7 @@ def _voice(args: argparse.Namespace) -> int:
             chat=session.chat,
             execute=session.execute,
             capture=session.capture if (args.live or args.observe) else None,
-            initial_frame=args.observe,
+            initial_frame=args.live or args.observe,
             live=args.live,
             max_turns=args.max_turns,
             trace_path=session.trace,
