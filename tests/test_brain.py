@@ -88,3 +88,71 @@ def test_dryrun_executor_records_and_never_executes(tmp_path: Path):
     line = (tmp_path / "trace.jsonl").read_text()
     assert '"executed": false' in line
     assert '"verb": "click"' in line
+
+
+def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return "click 10 20\nclick 30 40" if len(seen) == 1 else 'done "ok"'
+
+    pngs = []
+
+    def capture():
+        png = tmp_path / f"f{len(pngs)}.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        pngs.append(png)
+        return png
+
+    result = brain.run(
+        "t",
+        chat,
+        lambda cmd: f"executed {cmd.line}",
+        max_turns=5,
+        trace_path=tmp_path / "t.jsonl",
+        capture=capture,
+    )
+    assert result.done
+    assert len(pngs) == 2
+    image_messages = [
+        m for m in seen[1] if m["role"] == "user" and isinstance(m["content"], list)
+    ]
+    assert len(image_messages) == 2
+    first = image_messages[0]["content"]
+    assert [part["type"] for part in first] == ["text", "text", "image_url"]
+    assert first[0]["text"] == "Result:\nexecuted click 10 20"
+    assert first[1]["text"] == "This is what the screen looks like after the tool was executed."
+    assert first[2]["image_url"]["url"].startswith("data:image/png;base64,")
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "frame"' in trace
+
+
+def test_done_and_errors_are_not_followed_by_a_capture(tmp_path: Path):
+    pngs = []
+
+    def capture():
+        pngs.append(1)
+        return tmp_path / "f.png"
+
+    replies = iter(["click a b\ndone \"nothing\""])
+
+    result = brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=capture)
+    assert result.done
+    assert pngs == []  # click a b has a parse error; done ends the run
+
+
+def test_observe_sends_one_initial_frame_with_the_task(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return 'done "seen"'
+
+    png = tmp_path / "init.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    brain.run("describe the screen", chat, lambda cmd: "ok", max_turns=2, capture=lambda: png, initial_frame=True)
+    content = seen[0][1]["content"]
+    assert content[0]["text"] == "Task: describe the screen"
+    assert content[1]["text"] == "This is what the screen looks like right now."
+    assert content[2]["type"] == "image_url"

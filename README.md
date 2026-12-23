@@ -1,6 +1,31 @@
 # Freefall
 
-Bare-bones local computer-use brain: text prompt -> OpenAI-compatible provider -> parsed command lines -> dry-run executor -> loop until done.
+Bare-bones local computer-use brain: text prompt -> OpenAI-compatible provider -> parsed command lines -> executor -> loop until done.
+
+## Run
+
+```bash
+freefall run --text "..."                  # dry run: commands are recorded, never executed
+freefall run --text "..." --observe        # capture the screen and send it with the task
+freefall run --text "..." --live           # execute for real on the desktop (GNOME consent)
+```
+
+## Modules
+
+| Module | Role |
+|---|---|
+| `cli.py` | `freefall run` flags and wiring |
+| `brain.py` | the loop: reply -> commands -> results (+ a fresh frame per executed command) |
+| `commands.py` | the command-line grammar (`click`, `type`, `press`, `open`, `say`, `done`) |
+| `prompt.py` | system prompts for dry run and live |
+| `provider.py` | OpenAI-compatible chat completions, text or content parts (images) |
+| `dryrun.py` / `live.py` | executors: record only / real desktop + shell |
+| `observe.py` | full-screen PNG capture via the xdg-desktop-portal Screenshot API |
+| `desktop.py` | RemoteDesktop portal session: pointer, buttons, keysyms (0-1000 grid -> pixels) |
+| `portal.py` | shared dbus-next plumbing (Request/Response) |
+| `model_log.py` | exact model I/O per run under `~/ai-stack/logs/model-io/<run-id>/` |
+
+Coordinates: the model answers on a 0-1000 grid of the screenshot; `live.py` maps them to the true screen size (2560x1600 here).
 
 ## Evals
 

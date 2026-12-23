@@ -1,14 +1,67 @@
-"""OpenAI-compatible chat completions: one non-streaming POST per turn."""
+"""OpenAI-compatible chat completions: one non-streaming POST per turn.
+
+Messages are sent as given. Text-only messages keep ``content`` as a string;
+a message can also carry content parts, including images, in the OpenAI
+format::
+
+    {"role": "user", "content": [
+        {"type": "text", "text": "This is the screen."},
+        image_part(Path("frame.png")),
+    ]}
+
+Pass a ``model_log`` (see :mod:`freefall.model_log`) to record every call.
+"""
 
 from __future__ import annotations
 
+import base64
 import json
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 
 class ProviderError(RuntimeError):
     """The endpoint failed; the message says what, never the key."""
+
+
+def image_part(png: Path) -> dict:
+    """One OpenAI ``image_url`` content part for a local PNG, as a data URL."""
+    data = base64.b64encode(Path(png).read_bytes()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
+
+
+def _post(url: str, body: bytes, timeout_s: float) -> dict:
+    """The HTTP layer: one POST, the decoded JSON reply."""
+    req = urllib.request.Request(
+        url,
+        data=body,
+        headers={"content-type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            return json.load(resp)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read().decode("utf-8", "replace")[:300]
+        raise ProviderError(f"HTTP {exc.code} from {url}: {detail}") from exc
+    except urllib.error.URLError as exc:
+        raise ProviderError(f"cannot reach {url}: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise ProviderError(f"{url} timed out after {timeout_s:.0f}s") from exc
+
+
+def _response(raw: dict) -> dict:
+    """The raw reply, field for field: content, reasoning, tool calls, finish, usage."""
+    choice = (raw.get("choices") or [{}])[0] or {}
+    message = choice.get("message") or {}
+    return {
+        "content": message.get("content"),
+        "reasoning": message.get("reasoning_content", message.get("reasoning")),
+        "tool_calls": message.get("tool_calls"),
+        "finish_reason": choice.get("finish_reason"),
+        "usage": raw.get("usage"),
+    }
 
 
 def chat(
@@ -19,35 +72,30 @@ def chat(
     max_tokens: int,
     timeout_s: float,
     temperature: float = 0.2,
+    model_log=None,
+    turn: int = 0,
 ) -> str:
     """Send the conversation and return the assistant text."""
-    body = json.dumps(
-        {
-            "model": model,
-            "messages": messages,
-            "max_tokens": max_tokens,
-            "temperature": temperature,
-            "stream": False,
-        }
-    ).encode()
-    req = urllib.request.Request(
-        f"{base_url.rstrip('/')}/chat/completions",
-        data=body,
-        headers={"content-type": "application/json"},
-        method="POST",
-    )
+    payload = {
+        "model": model,
+        "messages": messages,
+        "max_tokens": max_tokens,
+        "temperature": temperature,
+        "stream": False,
+        # request-level only: the served template reads enable_thinking
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    body = json.dumps(payload).encode()
     try:
-        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
-            payload = json.load(resp)
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", "replace")[:300]
-        raise ProviderError(f"HTTP {exc.code} from {base_url}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise ProviderError(f"cannot reach {base_url}: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise ProviderError(f"{base_url} timed out after {timeout_s:.0f}s") from exc
+        raw = _post(f"{base_url.rstrip('/')}/chat/completions", body, timeout_s)
+    except ProviderError as exc:
+        if model_log is not None:
+            model_log.write(turn, payload, {"error": str(exc)})
+        raise
+    if model_log is not None:
+        model_log.write(turn, payload, _response(raw))
     try:
-        content = payload["choices"][0]["message"].get("content") or ""
+        content = raw["choices"][0]["message"].get("content") or ""
     except (KeyError, IndexError, TypeError) as exc:
-        raise ProviderError(f"unexpected response shape: {str(payload)[:300]}") from exc
+        raise ProviderError(f"unexpected response shape: {str(raw)[:300]}") from exc
     return content

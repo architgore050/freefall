@@ -9,7 +9,8 @@ from pathlib import Path
 from typing import Callable
 
 from .commands import Command, parse
-from .prompt import SYSTEM, task_message
+from .prompt import SYSTEM, SYSTEM_LIVE, task_message
+from .provider import image_part
 
 
 @dataclass
@@ -35,10 +36,18 @@ def run(
     *,
     max_turns: int,
     trace_path: Path | None = None,
+    capture: Callable[[], Path] | None = None,
+    initial_frame: bool = False,
+    live: bool = False,
 ) -> BrainResult:
-    """Drive one task. ``chat(messages)`` returns the model reply text."""
-    messages = [
-        {"role": "system", "content": SYSTEM},
+    """Drive one task. ``chat(messages)`` returns the model reply text.
+
+    With ``capture`` every executed command is followed by one fresh frame
+    attached to the tool result; ``initial_frame`` sends one frame with the
+    task itself. Without ``capture`` nothing changes (the dry-run path).
+    """
+    messages: list[dict] = [
+        {"role": "system", "content": SYSTEM_LIVE if live else SYSTEM},
         {"role": "user", "content": task_message(task)},
     ]
     turns: list[Turn] = []
@@ -51,6 +60,20 @@ def run(
 
     result = BrainResult(done=False, summary=None, turns=turns, stopped="budget")
     try:
+        if initial_frame:
+            if capture is None:
+                raise ValueError("initial_frame needs a capture function")
+            png = capture()
+            record({"kind": "frame", "path": str(png), "where": "initial"})
+            messages[-1] = {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": task_message(task)},
+                    {"type": "text", "text": "This is what the screen looks like right now."},
+                    image_part(png),
+                ],
+            }
+
         for n in range(1, max_turns + 1):
             t0 = time.time()
             reply = chat(messages)
@@ -69,6 +92,7 @@ def run(
                 record({"turn": n, "kind": "observation", "text": obs})
                 continue
 
+            results: list[tuple[str, Path | None]] = []
             for cmd in commands:
                 obs = execute(cmd)
                 turn.observations.append(obs)
@@ -78,9 +102,29 @@ def run(
                     result.summary = cmd.args["text"]
                     result.stopped = "done"
                     return result
+                png = None
+                if capture is not None and cmd.ok:
+                    png = capture()
+                    record({"turn": n, "kind": "frame", "path": str(png)})
+                results.append((obs, png))
 
             messages.append({"role": "assistant", "content": reply})
-            messages.append({"role": "user", "content": "Result:\n" + "\n".join(turn.observations)})
+            if capture is None:
+                messages.append(
+                    {"role": "user", "content": "Result:\n" + "\n".join(turn.observations)}
+                )
+            else:
+                for obs, png in results:
+                    content: list[dict] = [{"type": "text", "text": f"Result:\n{obs}"}]
+                    if png is not None:
+                        content.append(
+                            {
+                                "type": "text",
+                                "text": "This is what the screen looks like after the tool was executed.",
+                            }
+                        )
+                        content.append(image_part(png))
+                    messages.append({"role": "user", "content": content})
     finally:
         if trace:
             trace.close()
