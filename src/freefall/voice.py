@@ -1,0 +1,246 @@
+"""Bare-bones push-to-talk voice: Enter records, Enter stops, STT, brain, TTS.
+
+One turn is one recording from the first Enter to the second. The microphone
+is open only between them (the pw-record child); nothing listens in between -
+no VAD, no wake word. STT is local Parakeet via sherpa-onnx; TTS is local
+Piper played through pw-play, and it speaks only the brain's ``say``/``done``
+texts - actions are never narrated.
+"""
+
+from __future__ import annotations
+
+import signal
+import subprocess
+import tempfile
+import wave
+from pathlib import Path
+from typing import Callable
+
+import numpy as np
+
+from . import brain
+from .commands import Command
+
+SPEECH_MODELS = Path.home() / "ai-stack" / "speech" / "models"
+STT_MODEL_DIR = SPEECH_MODELS / "parakeet-tdt-0.6b-v2-int8"
+PIPER_MODEL = SPEECH_MODELS / "piper" / "en_US-lessac-medium.onnx"
+
+SAMPLE_RATE = 16000
+
+
+def read_wav(path: Path) -> np.ndarray:
+    """Mono float32 at 16 kHz from a 16-bit PCM WAV (downmix / linear resample)."""
+    with wave.open(str(path), "rb") as wf:
+        if wf.getsampwidth() != 2:
+            raise ValueError(f"{path}: only 16-bit PCM WAV is supported")
+        channels, rate = wf.getnchannels(), wf.getframerate()
+        raw = wf.readframes(wf.getnframes())
+    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:
+        audio = audio.reshape(-1, channels).mean(axis=1)
+    if rate != SAMPLE_RATE:
+        n = int(round(len(audio) * SAMPLE_RATE / rate))
+        audio = np.interp(
+            np.linspace(0, len(audio) - 1, n, dtype=np.float64),
+            np.arange(len(audio), dtype=np.float64),
+            audio,
+        ).astype(np.float32)
+    return audio
+
+
+class Recorder:
+    """pw-record between two Enters: the mic is open only while a turn records."""
+
+    def __init__(self, rate: int = SAMPLE_RATE):
+        self.rate = rate
+        self.proc: subprocess.Popen | None = None
+        self.wav: Path | None = None
+
+    @property
+    def recording(self) -> bool:
+        return self.proc is not None
+
+    def start(self, wav: Path) -> None:
+        if self.proc is not None:
+            raise RuntimeError("already recording")
+        wav.parent.mkdir(parents=True, exist_ok=True)
+        self.wav = wav
+        self.proc = subprocess.Popen(
+            [
+                "pw-record",
+                "--rate",
+                str(self.rate),
+                "--channels",
+                "1",
+                "--format",
+                "s16",
+                str(wav),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+    def stop(self) -> Path | None:
+        """Stop cleanly and return the WAV (SIGINT makes pw-record finalize it)."""
+        proc, wav = self.proc, self.wav
+        if proc is None:
+            return None
+        self.proc = self.wav = None
+        proc.send_signal(signal.SIGINT)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        return wav
+
+
+class STT:
+    """Parakeet TDT 0.6B v2 int8 via sherpa-onnx (local, CPU)."""
+
+    def __init__(self, model_dir: Path = STT_MODEL_DIR, threads: int = 4):
+        self.model_dir = Path(model_dir)
+        self.threads = threads
+        self._recognizer = None
+
+    def _load(self):
+        if self._recognizer is None:
+            import sherpa_onnx
+
+            d = self.model_dir
+            self._recognizer = sherpa_onnx.OfflineRecognizer.from_transducer(
+                encoder=str(d / "encoder.int8.onnx"),
+                decoder=str(d / "decoder.int8.onnx"),
+                joiner=str(d / "joiner.int8.onnx"),
+                tokens=str(d / "tokens.txt"),
+                num_threads=self.threads,
+                sample_rate=SAMPLE_RATE,
+                feature_dim=80,
+                decoding_method="greedy_search",
+                model_type="nemo_transducer",
+                provider="cpu",
+            )
+        return self._recognizer
+
+    def transcribe(self, wav: Path) -> str:
+        audio = read_wav(wav)
+        if audio.size == 0:
+            return ""
+        recognizer = self._load()
+        stream = recognizer.create_stream()
+        stream.accept_waveform(SAMPLE_RATE, audio)
+        recognizer.decode_stream(stream)
+        return stream.result.text.strip()
+
+
+class TTS:
+    """Piper en_US-lessac-medium -> WAV -> pw-play on the local speakers."""
+
+    def __init__(self, model: Path = PIPER_MODEL, player: tuple[str, ...] = ("pw-play",)):
+        self.model = Path(model)
+        self.player = player
+        self._voice = None
+
+    def _load(self):
+        if self._voice is None:
+            from piper import PiperVoice
+
+            self._voice = PiperVoice.load(str(self.model))
+        return self._voice
+
+    def speak(self, text: str) -> None:
+        text = text.strip()
+        if not text:
+            return
+        voice = self._load()
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
+            wav = Path(fh.name)
+        try:
+            with wave.open(str(wav), "wb") as wf:
+                voice.synthesize_wav(text, wf)
+            subprocess.run([*self.player, str(wav)], check=False)
+        finally:
+            wav.unlink(missing_ok=True)
+
+
+def voice_loop(
+    *,
+    ask: Callable[[str], str],
+    recorder: Recorder,
+    transcribe: Callable[[Path], str],
+    speak: Callable[[str], None],
+    chat: Callable[[list[dict]], str],
+    execute: Callable[[Command], str],
+    capture: Callable[[], Path] | None = None,
+    initial_frame: bool = False,
+    live: bool = False,
+    max_turns: int = 10,
+    trace_path: Path | None = None,
+    wav_dir: Path | None = None,
+    print_fn: Callable[[str], None] = print,
+) -> int:
+    """Push-to-talk loop: one recording per turn, then the brain, then TTS.
+
+    Returns 0 when the user quits with q, EOF or Ctrl-C. The recorded WAV is
+    deleted right after transcription - no raw audio is kept.
+    """
+    wav_dir = wav_dir or Path(tempfile.gettempdir()) / "freefall-voice"
+    n = 0
+    while True:
+        try:
+            line = ask("Press Enter to talk (q to quit): ")
+        except (EOFError, KeyboardInterrupt):
+            print_fn("")
+            return 0
+        if line.strip().lower() == "q":
+            return 0
+
+        n += 1
+        wav = wav_dir / f"turn-{n:04d}.wav"
+        recorder.start(wav)
+        try:
+            ask("Recording - press Enter to stop: ")
+        except (EOFError, KeyboardInterrupt):
+            print_fn("")
+            return 0
+        finally:
+            recorder.stop()
+
+        if not wav.exists() or wav.stat().st_size == 0:
+            print_fn("you: (nothing transcribed)")
+            continue
+        try:
+            text = transcribe(wav)
+        finally:
+            wav.unlink(missing_ok=True)
+        print_fn(f"you: {text}" if text else "you: (nothing transcribed)")
+        if not text:
+            continue
+
+        def speak_execute(cmd: Command) -> str:
+            obs = execute(cmd)
+            if cmd.ok and cmd.verb in ("say", "done"):
+                speak(cmd.args["text"])
+            return obs
+
+        try:
+            result = brain.run(
+                text,
+                chat,
+                speak_execute,
+                max_turns=max_turns,
+                trace_path=trace_path,
+                capture=capture,
+                initial_frame=initial_frame,
+                live=live,
+            )
+        except KeyboardInterrupt:
+            print_fn("")
+            return 0
+
+        for turn in result.turns:
+            print_fn(f"--- turn {turn.n}: {len(turn.commands)} command(s)")
+        if result.done:
+            print_fn(f"done: {result.summary}")
+        else:
+            print_fn("stopped: turn budget exhausted without done")

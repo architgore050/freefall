@@ -10,16 +10,41 @@ freefall run --text "..." --observe        # capture the screen and send it with
 freefall run --text "..." --live           # execute for real on the desktop (GNOME consent)
 ```
 
+## Voice
+
+Push-to-talk, no VAD: in a `freefall voice` session, Enter starts recording and
+Enter stops it - one turn is one recording. The transcript then runs through the
+same brain loop as `run` (same turn/token budgets, same dry-run/live behavior),
+and the brain's `say`/`done` texts are spoken - actions are never narrated.
+`q` or Ctrl-C quits. The mic is open only between the two Enters.
+
+```bash
+freefall voice            # dry run: actions are recorded, the answers are still spoken
+freefall voice --live     # real actions (GNOME consent), spoken answers
+```
+
+Test drive:
+
+```bash
+cd ~/ai-stack/apps/freefall && .venv/bin/freefall voice --live
+```
+
+STT is local Parakeet TDT 0.6B v2 int8 (sherpa-onnx, in-process) from
+`~/ai-stack/speech/models/parakeet-tdt-0.6b-v2-int8`; TTS is local Piper
+`en_US-lessac-medium` from `~/ai-stack/speech/models/piper`, played with
+`pw-play`. Both are CPU-only, no cloud calls.
+
 ## Modules
 
 | Module | Role |
 |---|---|
-| `cli.py` | `freefall run` flags and wiring |
+| `cli.py` | `freefall run` / `freefall voice` flags and wiring |
 | `brain.py` | the loop: reply -> commands -> results (+ a fresh frame per executed command) |
 | `commands.py` | the command-line grammar (`click`, `type`, `press`, `open`, `say`, `done`) |
 | `prompt.py` | system prompts for dry run and live |
 | `provider.py` | OpenAI-compatible chat completions, text or content parts (images) |
 | `dryrun.py` / `live.py` | executors: record only / real desktop + shell |
+| `voice.py` | push-to-talk loop: pw-record between two Enters, Parakeet STT, Piper TTS |
 | `observe.py` | full-screen PNG capture via the xdg-desktop-portal Screenshot API |
 | `desktop.py` | RemoteDesktop portal session: pointer, buttons, keysyms (0-1000 grid -> pixels) |
 | `portal.py` | shared dbus-next plumbing (Request/Response) |
