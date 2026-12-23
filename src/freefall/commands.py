@@ -1,0 +1,79 @@
+"""Parse a model reply into command lines.
+
+The model answers with plain command lines, one per line, Holo4 hai-style:
+
+    open calculator
+    type "2+2"
+    press return
+    done "the calculator shows 4"
+
+Unknown verbs or malformed arguments become a Command with ``error`` set -
+they are recorded, never executed.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+VERBS = ("click", "type", "press", "open", "say", "done")
+
+
+@dataclass(frozen=True)
+class Command:
+    verb: str
+    line: str
+    args: dict = field(default_factory=dict)
+    error: str | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.error is None
+
+
+def _rest(line: str, verb: str) -> str:
+    """Everything after the verb, unsheathed from optional quotes."""
+    rest = line[len(verb) :].strip()
+    if len(rest) >= 2 and rest[0] == rest[-1] == '"':
+        return rest[1:-1]
+    return rest
+
+
+def _parse_line(line: str) -> Command | None:
+    line = line.strip()
+    if not line:
+        return None
+    verb, _, _ = line.partition(" ")
+    verb = verb.lower()
+    if verb not in VERBS:
+        return Command(verb=verb, line=line, error=f"unknown command {verb!r}")
+    if verb == "click":
+        parts = line.split()
+        if len(parts) != 3:
+            return Command(verb=verb, line=line, error="click needs: click X Y")
+        try:
+            x, y = int(parts[1]), int(parts[2])
+        except ValueError:
+            return Command(verb=verb, line=line, error="click coordinates must be integers")
+        return Command(verb=verb, line=line, args={"x": x, "y": y})
+    arg = _rest(line, verb)
+    if not arg:
+        return Command(verb=verb, line=line, error=f"{verb} needs an argument")
+    return Command(verb=verb, line=line, args={"text": arg})
+
+
+def parse(reply: str) -> list[Command]:
+    """All command lines in a reply. Fenced blocks are unwrapped; prose lines
+    come back as errored commands so the model is told they are not commands."""
+    commands: list[Command] = []
+    in_fence = False
+    for raw in reply.splitlines():
+        line = raw.strip()
+        if line.startswith("```"):
+            in_fence = not in_fence
+            continue
+        cmd = _parse_line(line)
+        if cmd is not None:
+            commands.append(cmd)
+        if cmd is not None and cmd.verb == "done":
+            break  # nothing after done is part of the task
+    return commands
