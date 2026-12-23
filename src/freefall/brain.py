@@ -88,6 +88,18 @@ def run(
             commands = parse(reply)
             turn.commands = commands
 
+            if not any(c.ok for c in commands) and reply.strip():
+                # No recognized command: the reply is the answer (user decision,
+                # 2026-12-23). Speak/print it through the normal say path.
+                answer = reply.strip()
+                obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+                turn.observations.append(obs)
+                record({"turn": n, "kind": "observation", "text": obs})
+                result.done = True
+                result.summary = answer
+                result.stopped = "answer"
+                return result
+
             if not commands:
                 obs = "ERROR: no command lines in your reply. Reply with command lines only."
                 turn.observations.append(obs)

@@ -57,15 +57,17 @@ def test_no_commands_feeds_error_back():
     assert "ERROR: no command lines" in messages_seen[1][-1]
 
 
-def test_prose_is_fed_back_as_an_error(tmp_path: Path):
+def test_prose_is_treated_as_answer(tmp_path: Path):
     messages_seen = []
 
     def chat(messages):
         messages_seen.append([m["content"] for m in messages])
-        return "I would open the calculator." if len(messages_seen) == 1 else 'done "nothing"'
+        return "I would open the calculator."
 
-    brain.run("x", chat, DryRun(tmp_path / "t.jsonl").run, max_turns=5)
-    assert "unknown command" in messages_seen[1][-1]
+    result = brain.run("x", chat, DryRun(tmp_path / "t.jsonl").run, max_turns=5)
+    assert result.done and result.stopped == "answer"
+    assert result.summary == "I would open the calculator."
+    assert len(messages_seen) == 1  # no further turns after an answer
 
 
 def test_observation_appended_to_history():
