@@ -160,3 +160,104 @@ def test_cli_evalharness_mock_writes_jsonl_and_summary(tmp_path: Path, monkeypat
     assert len(rows) == len(evalharness.TASKS)
     assert all(r["ablation"] == "baseline" for r in rows)
     assert (tmp_path / "ev.md").exists()
+
+
+class _FakeOSWorldController:
+    """Duck-typed stand-in for OSWorld's PythonController (no VM)."""
+
+    def __init__(self, size=(1920, 1080), with_launch=True, shot=b"fakepng"):
+        self.size = size
+        self.actions: list[dict] = []
+        self.commands: list[str] = []
+        self.shot = shot
+        if not with_launch:
+            self.execute_python_command = None  # shadows the method; executor must error
+
+    def execute_action(self, action):
+        self.actions.append(action)
+
+    def execute_python_command(self, command):
+        self.commands.append(command)
+
+    def get_screenshot(self):
+        return self.shot
+
+    def get_vm_screen_size(self):
+        return self.size
+
+
+def _osworld_executor(tmp_path, controller=None):
+    controller = controller or _FakeOSWorldController()
+    return evalharness.OSWorldExecutor(controller, tmp_path / "frames", (1920, 1080)), controller
+
+
+def test_osworld_executor_satisfies_protocol_and_maps_click(tmp_path):
+    ex, ctl = _osworld_executor(tmp_path)
+    assert isinstance(ex, brain.Executor)
+    obs = ex.run(parse("click 500 500")[0])
+    assert obs == "clicked 960 540 (grid 500 500)"  # 0-1000 grid -> 1920x1080 px
+    assert ctl.actions == [{"action_type": "CLICK", "x": 960, "y": 540}]
+
+
+def test_osworld_executor_type_press_and_hotkey(tmp_path):
+    ex, ctl = _osworld_executor(tmp_path)
+    assert ex.run(parse('type "hello"')[0]) == "typed 'hello'"
+    assert ex.run(parse("press return")[0]) == "pressed return"
+    assert ex.run(parse("press ctrl+a")[0]) == "pressed ctrl+a"
+    assert ctl.actions == [
+        {"action_type": "TYPING", "text": "hello"},
+        {"action_type": "PRESS", "key": "return"},
+        {"action_type": "HOTKEY", "keys": ["ctrl", "a"]},
+    ]
+
+
+def test_osworld_executor_errors_and_done_do_not_touch_vm(tmp_path):
+    ex, ctl = _osworld_executor(tmp_path)
+    err_obs = ex.run(parse("frobnicate now")[0])
+    assert "ERROR" in err_obs and "not executed" in err_obs
+    assert ex.run(parse('say "hi"')[0]) == "said: hi"
+    assert ex.run(parse('done "finished"')[0]) == "done: finished"
+    assert ctl.actions == [] and ctl.commands == []
+
+
+def test_osworld_executor_open_uses_guest_launch_or_errors(tmp_path):
+    ex, ctl = _osworld_executor(tmp_path)
+    obs = ex.run(parse("open gnome-calculator")[0])
+    assert obs == "open sent to VM: gnome-calculator"
+    assert ctl.commands and "gnome-calculator" in ctl.commands[0]
+
+    bare = _FakeOSWorldController(with_launch=False)
+    ex2, _ = _osworld_executor(tmp_path, bare)
+    assert "not executed" in ex2.run(parse("open gnome-calculator")[0])
+
+
+def test_osworld_executor_capture_writes_png(tmp_path):
+    ex, _ = _osworld_executor(tmp_path)
+    png = ex.capture()
+    assert png.read_bytes() == b"fakepng" and png.name == "f0001.png"
+    empty = evalharness.OSWorldExecutor(
+        _FakeOSWorldController(shot=None), tmp_path / "f2", (800, 600)
+    )
+    with pytest.raises(evalharness.OSWorldCaptureError):
+        empty.capture()
+
+
+def test_osworld_task_runs_through_brain_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    ex, ctl = _osworld_executor(tmp_path)
+    chat = evalharness.ScriptedChat(("click 500 500", 'done "clicked it"'))
+    result = evalharness.run_osworld_task("click the blue button", chat, ex, max_turns=5)
+    assert result.done and result.stopped == "done"
+    assert result.summary == "clicked it"
+    assert ctl.actions == [{"action_type": "CLICK", "x": 960, "y": 540}]
+    # initial frame + one post-action frame were captured and sent
+    assert len(list((tmp_path / "frames").glob("*.png"))) == 2
+    sent_images = [
+        part
+        for msgs in chat.seen
+        for msg in msgs
+        if isinstance(msg.get("content"), list)
+        for part in msg["content"]
+        if part.get("type") == "image_url"
+    ]
+    assert sent_images

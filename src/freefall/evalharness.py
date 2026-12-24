@@ -166,6 +166,130 @@ class _RecordingExecutor:
         return self.inner.run(cmd)
 
 
+class OSWorldCaptureError(RuntimeError):
+    """The VM controller returned no screenshot bytes."""
+
+
+@dataclass
+class OSWorldExecutor:
+    """``brain.Executor`` backed by an OSWorld VM controller.
+
+    The controller is duck-typed after OSWorld's ``PythonController``
+    (``desktop_env/controllers/python.py`` in the OSWorld checkout): it must
+    offer ``execute_action(action: dict)`` (computer_13 action space) and
+    ``get_screenshot() -> bytes | None`` (PNG bytes). Optional:
+    ``get_vm_screen_size() -> (w, h)`` (queried once if ``screen_size`` is
+    not given) and ``execute_python_command(code)`` (used for ``open``,
+    which has no computer_13 action; without it ``open`` is an errored
+    observation, never a silent no-op).
+
+    Grammar mapping mirrors ``live.Live``: model coordinates are a 0-1000
+    grid mapped to VM pixels via the VM screen size; ``type`` -> TYPING,
+    ``press KEY`` -> PRESS, ``press a+b`` -> HOTKEY, ``say``/``done`` are
+    observations only (the VM has nothing to do for them). Success of an
+    OSWorld task is *not* judged here: the caller scores with
+    ``DesktopEnv.evaluate()`` (or an equivalent predicate) after
+    ``brain.run`` returns, exactly so the model's ``done`` claim is never
+    the metric.
+
+    ``capture()`` is the ``brain.run`` capture callable: one fresh
+    screenshot after the standard settle (``brain.run`` sleeps
+    ``SETTLE_S`` before calling it), saved under ``frames_dir``.
+    """
+
+    controller: object
+    frames_dir: Path
+    screen_size: tuple[int, int] | None = None
+    _n: int = field(default=0, init=False)
+
+    def _size(self) -> tuple[int, int]:
+        if self.screen_size is None:
+            get_size = getattr(self.controller, "get_vm_screen_size", None)
+            if get_size is None:
+                raise OSWorldCaptureError(
+                    "no screen size: pass screen_size or a controller with get_vm_screen_size()"
+                )
+            w, h = get_size()
+            self.screen_size = (int(w), int(h))
+        return self.screen_size
+
+    def _pixel(self, x: int, y: int) -> tuple[int, int]:
+        w, h = self._size()
+        return round(x / 1000 * w), round(y / 1000 * h)
+
+    def capture(self) -> Path:
+        data = self.controller.get_screenshot()
+        if not data:
+            raise OSWorldCaptureError("VM controller returned no screenshot")
+        self._n += 1
+        path = Path(self.frames_dir) / f"f{self._n:04d}.png"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def run(self, cmd: Command) -> str:
+        if cmd.error:
+            return f"{cmd.line!r} -> ERROR: {cmd.error} (not executed)"
+        try:
+            if cmd.verb == "click":
+                x, y = self._pixel(cmd.args["x"], cmd.args["y"])
+                self.controller.execute_action({"action_type": "CLICK", "x": x, "y": y})
+                return f"clicked {x} {y} (grid {cmd.args['x']} {cmd.args['y']})"
+            if cmd.verb == "type":
+                self.controller.execute_action(
+                    {"action_type": "TYPING", "text": cmd.args["text"]}
+                )
+                return f"typed {cmd.args['text']!r}"
+            if cmd.verb == "press":
+                keys = [k.strip().lower() for k in cmd.args["text"].split("+") if k.strip()]
+                if len(keys) > 1:
+                    self.controller.execute_action({"action_type": "HOTKEY", "keys": keys})
+                elif keys:
+                    self.controller.execute_action({"action_type": "PRESS", "key": keys[0]})
+                else:
+                    return f"{cmd.line!r} -> ERROR: press needs a key (not executed)"
+                return f"pressed {cmd.args['text']}"
+            if cmd.verb == "open":
+                launch = getattr(self.controller, "execute_python_command", None)
+                if launch is None:
+                    return (
+                        f"{cmd.line!r} -> ERROR: open is not available through this "
+                        "controller (no execute_python_command) (not executed)"
+                    )
+                import shlex
+
+                argv = shlex.split(cmd.args["text"])
+                launch(f"import subprocess; subprocess.Popen({argv!r})")
+                return f"open sent to VM: {cmd.args['text']}"
+            if cmd.verb == "say":
+                return f"said: {cmd.args['text']}"
+            if cmd.verb == "done":
+                return f"done: {cmd.args['text']}"
+            return f"{cmd.line!r} -> ERROR: no OSWorld handler for {cmd.verb!r} (not executed)"
+        except Exception as exc:
+            return f"{cmd.line!r} -> ERROR: {exc}"
+
+
+def run_osworld_task(task_text, chat, executor: OSWorldExecutor, *, max_turns=20, **brain_kwargs):
+    """One OSWorld task through ``brain.run`` with the VM executor.
+
+    Live prompt, initial frame, and a fresh frame after every command —
+    the same observation wiring as a real ``--live`` run, against the VM.
+    Returns the ``brain.BrainResult``; scoring is the caller's job
+    (``DesktopEnv.evaluate()``), never ``result.done`` alone.
+    """
+    return brain.run(
+        task_text,
+        chat,
+        executor.run,
+        max_turns=max_turns,
+        capture=executor.capture,
+        initial_frame=True,
+        live=True,
+        **brain_kwargs,
+    )
+
+
 def _saw_image(messages_seen: list[list[dict]]) -> bool:
     for messages in messages_seen:
         for msg in messages:
