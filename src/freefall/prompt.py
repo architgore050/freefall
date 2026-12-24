@@ -48,5 +48,22 @@ keys in whatever window is focused.
 """
 
 
+SYSTEM_MINIMAL = """\
+You are Freefall, a Linux desktop agent. Reply with command lines only.
+Commands: click X Y, type "text", press KEY, open APP, say TEXT, done SUMMARY.
+"""
+
+
+def build_system(*, live: bool = False, variant: str = "full") -> str:
+    """The system prompt for one run. ``variant="full"`` is the historical
+    SYSTEM/SYSTEM_LIVE text, byte for byte; ``"minimal"`` is the ablation
+    prompt with neither the grammar rules nor the dry-run/live note."""
+    if variant == "minimal":
+        return SYSTEM_MINIMAL
+    if variant == "full":
+        return SYSTEM_LIVE if live else SYSTEM
+    raise ValueError(f"unknown prompt variant {variant!r} (want 'full' or 'minimal')")
+
+
 def task_message(task: str) -> str:
     return f"Task: {task}"

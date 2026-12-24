@@ -6,11 +6,22 @@ import json
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Protocol, runtime_checkable
 
 from .commands import Command, parse
 from .prompt import SYSTEM, SYSTEM_LIVE, task_message
 from .provider import image_part
+
+
+@runtime_checkable
+class Executor(Protocol):
+    """Anything that runs one command and answers with an observation line:
+    DryRun (records only) and Live (real desktop) both satisfy this."""
+
+    def run(self, cmd: Command) -> str: ...
+
+
+ChatFn = Callable[[list[dict]], str]
 
 # Wait after an executed command so the desktop applies it and repaints
 # before the post-action screenshot is taken.
@@ -43,15 +54,27 @@ def run(
     capture: Callable[[], Path] | None = None,
     initial_frame: bool = False,
     live: bool = False,
+    system_prompt: str | None = None,
+    allowed_verbs: tuple[str, ...] | None = None,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
     With ``capture`` every executed command is followed by one fresh frame
     attached to the tool result; ``initial_frame`` sends one frame with the
     task itself. Without ``capture`` nothing changes (the dry-run path).
+    ``system_prompt`` overrides the SYSTEM/SYSTEM_LIVE pick (the eval
+    harness's prompt ablation); ``allowed_verbs`` restricts the parser's
+    toolset. Both default to the historical behavior.
     """
     messages: list[dict] = [
-        {"role": "system", "content": SYSTEM_LIVE if live else SYSTEM},
+        {
+            "role": "system",
+            "content": system_prompt
+            if system_prompt is not None
+            else SYSTEM_LIVE
+            if live
+            else SYSTEM,
+        },
         {"role": "user", "content": task_message(task)},
     ]
     turns: list[Turn] = []
@@ -85,7 +108,7 @@ def run(
 
             turn = Turn(n=n, reply=reply)
             turns.append(turn)
-            commands = parse(reply)
+            commands = parse(reply, allowed_verbs)
             turn.commands = commands
 
             if not any(c.ok for c in commands) and reply.strip():

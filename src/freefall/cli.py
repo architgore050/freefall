@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import brain, desktop, observe, provider, voice
+from . import brain, desktop, evalharness, observe, provider, voice
 from .portal import PortalError
 from .dryrun import DryRun
 from .live import Live
@@ -160,6 +160,75 @@ def _voice(args: argparse.Namespace) -> int:
         session.close()
 
 
+def _evalharness(args: argparse.Namespace) -> int:
+    names = [a.strip() for a in args.ablation.split(",") if a.strip()] if args.ablation else []
+    known = {a.name: a for a in evalharness.ABLATIONS}
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        print(f"freefall evalharness: unknown ablation(s) {unknown} (want {sorted(known)})", file=sys.stderr)
+        return 2
+    ablations = tuple(known[n] for n in names) if names else evalharness.ABLATIONS
+
+    if args.live:
+        base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
+        stamp = time.strftime("%Y%m%dT%H%M%S")
+        model_log = ModelLog(run_id=f"{stamp}-evalharness")
+        frames_dir = Path("runs") / "frames" / f"{stamp}-evalharness"
+        calls = {"n": 0}
+
+        def chat(messages: list[dict]) -> str:
+            calls["n"] += 1
+            return provider.chat(
+                base_url,
+                args.model,
+                messages,
+                max_tokens=args.max_tokens,
+                timeout_s=args.timeout,
+                model_log=model_log,
+                turn=calls["n"],
+            )
+
+        def capture_factory(task, ablation):
+            if not ablation.initial_frame:
+                return None
+            counter = {"n": 0}
+
+            def capture() -> Path:
+                counter["n"] += 1
+                png = observe.capture(frames_dir / f"{task.id}-{counter['n']:04d}.png")
+                model_log.note_capture(png)
+                return png
+
+            return capture
+
+        rows = evalharness.run_all(
+            lambda task: chat,
+            ablations=ablations,
+            provider_name="live",
+            max_turns=args.max_turns,
+            capture_factory=capture_factory,
+        )
+        print(f"model io: {model_log.path}")
+    else:
+        tmp = Path("runs") / "evalharness-frames"
+        rows = evalharness.run_all(
+            evalharness.mock_chat_factory,
+            ablations=ablations,
+            provider_name="mock",
+            max_turns=args.max_turns,
+            capture_factory=lambda task, ab: evalharness.fake_capture(tmp / f"{task.id}.png")
+            if ab.initial_frame
+            else None,
+        )
+
+    out = Path(args.out) if args.out else Path("runs") / f"evalharness-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
+    summary = evalharness.write_rows(rows, out)
+    print(f"rows: {out} ({len(rows)})")
+    print(f"summary: {summary}")
+    print(summary.read_text())
+    return 0
+
+
 def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--base-url", help=f"OpenAI-compatible endpoint (default {DEFAULT_BASE_URL})")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
@@ -183,6 +252,17 @@ def main(argv: list[str] | None = None) -> int:
     voice_cmd = sub.add_parser("voice", help="push-to-talk voice session (Enter records, Enter stops)")
     _session_flags(voice_cmd)
     voice_cmd.set_defaults(fn=_voice)
+
+    eval_cmd = sub.add_parser("evalharness", help="scripted tasks through brain.run, scored (mock by default)")
+    eval_cmd.add_argument("--live", action="store_true", help="real model via the provider (default: scripted mock)")
+    eval_cmd.add_argument("--base-url", help=f"OpenAI-compatible endpoint (default {DEFAULT_BASE_URL})")
+    eval_cmd.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
+    eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5)")
+    eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
+    eval_cmd.add_argument("--timeout", type=float, default=120.0, help="seconds per model call (default 120)")
+    eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
+    eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
+    eval_cmd.set_defaults(fn=_evalharness)
 
     args = parser.parse_args(argv)
     return args.fn(args)
