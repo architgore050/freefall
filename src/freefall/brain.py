@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from dataclasses import dataclass, field
@@ -41,7 +42,7 @@ class BrainResult:
     done: bool
     summary: str | None
     turns: list[Turn]
-    stopped: str  # "done" | "budget"
+    stopped: str  # "done" | "answer" | "budget" | "wall_time" | "no_progress"
 
 
 def run(
@@ -56,6 +57,8 @@ def run(
     live: bool = False,
     system_prompt: str | None = None,
     allowed_verbs: tuple[str, ...] | None = None,
+    max_wall_time_s: float | None = 600.0,
+    no_progress_limit: int = 3,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -65,7 +68,18 @@ def run(
     ``system_prompt`` overrides the SYSTEM/SYSTEM_LIVE pick (the eval
     harness's prompt ablation); ``allowed_verbs`` restricts the parser's
     toolset. Both default to the historical behavior.
+
+    Breakers (audit F4): the task stops with ``stopped="wall_time"`` once
+    ``max_wall_time_s`` elapses (checked before each turn; None/0 disables),
+    or with ``stopped="no_progress"`` after ``no_progress_limit`` consecutive
+    identical command turns or turns whose captured frame is unchanged from
+    the previous turn (0 disables). Both stops are recorded in the trace.
     """
+    if max_wall_time_s is not None and max_wall_time_s < 0:
+        raise ValueError(f"max_wall_time_s must be >= 0, got {max_wall_time_s}")
+    if no_progress_limit < 0:
+        raise ValueError(f"no_progress_limit must be >= 0, got {no_progress_limit}")
+    started = time.monotonic()
     messages: list[dict] = [
         {
             "role": "system",
@@ -86,11 +100,20 @@ def run(
             trace.flush()
 
     result = BrainResult(done=False, summary=None, turns=turns, stopped="budget")
+    prev_cmd_key: tuple[str, ...] | None = None
+    same_cmd_streak = 0
+    prev_frame_hash: str | None = None
+    same_frame_streak = 0
+
+    def frame_hash(png: Path) -> str:
+        return hashlib.sha256(Path(png).read_bytes()).hexdigest()
+
     try:
         if initial_frame:
             if capture is None:
                 raise ValueError("initial_frame needs a capture function")
             png = capture()
+            prev_frame_hash = frame_hash(png)
             record({"kind": "frame", "path": str(png), "where": "initial"})
             messages[-1] = {
                 "role": "user",
@@ -102,6 +125,11 @@ def run(
             }
 
         for n in range(1, max_turns + 1):
+            if max_wall_time_s and time.monotonic() - started > max_wall_time_s:
+                result.stopped = "wall_time"
+                result.summary = f"wall-clock budget {max_wall_time_s:.0f}s exhausted"
+                record({"kind": "stopped", "reason": "wall_time", "turn": n, "detail": result.summary})
+                return result
             t0 = time.time()
             reply = chat(messages)
             record({"t": t0, "turn": n, "kind": "reply", "text": reply})
@@ -147,6 +175,32 @@ def run(
                     png = capture()
                     record({"turn": n, "kind": "frame", "path": str(png)})
                 results.append((obs, png))
+
+            if no_progress_limit:
+                cmd_key = tuple(c.line for c in commands if c.ok)
+                if cmd_key and cmd_key == prev_cmd_key:
+                    same_cmd_streak += 1
+                else:
+                    same_cmd_streak = 1 if cmd_key else 0
+                prev_cmd_key = cmd_key
+                last_png = next((png for _, png in reversed(results) if png is not None), None)
+                if last_png is not None:
+                    digest = frame_hash(last_png)
+                    if prev_frame_hash is not None and digest == prev_frame_hash:
+                        same_frame_streak += 1
+                    else:
+                        same_frame_streak = 0
+                    prev_frame_hash = digest
+                reason = None
+                if same_cmd_streak >= no_progress_limit:
+                    reason = f"{same_cmd_streak} consecutive identical command turns"
+                elif same_frame_streak >= no_progress_limit:
+                    reason = f"{same_frame_streak} consecutive turns with an unchanged screen"
+                if reason:
+                    result.stopped = "no_progress"
+                    result.summary = f"no progress: {reason}"
+                    record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
+                    return result
 
             messages.append({"role": "assistant", "content": reply})
             if capture is None:

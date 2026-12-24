@@ -90,6 +90,7 @@ class _Session:
         mode = "live" if self.args.live else "dry-run"
         print(
             f"freefall: {self.base_url} model={self.args.model} max_turns={self.args.max_turns} "
+            f"max_wall_time={getattr(self.args, 'max_wall_time', 600.0)} "
             f"max_tokens={self.args.max_tokens} mode={mode} observe={self.args.observe}"
         )
         print(f"trace: {self.trace}")
@@ -118,6 +119,7 @@ def _run(args: argparse.Namespace) -> int:
             capture=session.capture if (args.live or args.observe) else None,
             initial_frame=args.live or args.observe,
             live=args.live,
+            max_wall_time_s=args.max_wall_time,
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -133,7 +135,7 @@ def _run(args: argparse.Namespace) -> int:
     if result.done:
         print(f"done: {result.summary}")
         return 0
-    print("stopped: turn budget exhausted without done")
+    print(f"stopped: {result.stopped}" + (f" ({result.summary})" if result.summary else ""))
     return 1
 
 
@@ -158,6 +160,7 @@ def _voice(args: argparse.Namespace) -> int:
             live=args.live,
             max_turns=args.max_turns,
             trace_path=session.trace,
+            max_wall_time_s=args.max_wall_time,
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -238,7 +241,11 @@ def _evalharness(args: argparse.Namespace) -> int:
 def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--base-url", help=f"OpenAI-compatible endpoint (default {DEFAULT_BASE_URL})")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
-    p.add_argument("--max-turns", type=int, default=10, help="turn budget (default 10)")
+    # Audit F4: was a placeholder 10 (old stack ran 25-30 + 300s after being
+    # cut mid-task). Product default is now 100 turns OR 600s wall-clock per
+    # task, whichever ends first, plus brain.run's no-progress breaker.
+    p.add_argument("--max-turns", type=int, default=100, help="turn budget per task (default 100)")
+    p.add_argument("--max-wall-time", type=float, default=600.0, help="wall-clock cap per task in seconds, 0 disables (default 600)")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")
@@ -263,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--live", action="store_true", help="real model via the provider (default: scripted mock)")
     eval_cmd.add_argument("--base-url", help=f"OpenAI-compatible endpoint (default {DEFAULT_BASE_URL})")
     eval_cmd.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
-    eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5)")
+    eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5; eval protocol, not the product budget)")
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")

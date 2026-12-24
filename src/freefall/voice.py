@@ -200,8 +200,9 @@ def voice_loop(
     capture: Callable[[], Path] | None = None,
     initial_frame: bool = False,
     live: bool = False,
-    max_turns: int = 10,
+    max_turns: int = 100,
     trace_path: Path | None = None,
+    max_wall_time_s: float | None = 600.0,
     wav_dir: Path | None = None,
     print_fn: Callable[[str], None] = print,
 ) -> int:
@@ -256,6 +257,7 @@ def voice_loop(
                 speak_execute,
                 max_turns=max_turns,
                 trace_path=trace_path,
+                max_wall_time_s=max_wall_time_s,
                 capture=capture,
                 initial_frame=initial_frame,
                 live=live,
@@ -269,4 +271,4 @@ def voice_loop(
         if result.done:
             print_fn(f"done: {result.summary}")
         else:
-            print_fn("stopped: turn budget exhausted without done")
+            print_fn(f"stopped: {result.stopped}" + (f" ({result.summary})" if result.summary else ""))

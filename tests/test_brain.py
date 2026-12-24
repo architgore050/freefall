@@ -39,9 +39,54 @@ def test_done_stops_the_loop(tmp_path: Path):
 
 def test_budget_exhausted(tmp_path: Path):
     seen, execute = recorder()
-    result = brain.run("loop", scripted(["press return"] * 3), execute, max_turns=3, trace_path=tmp_path / "t.jsonl")
+    # Varying commands so the no-progress breaker (below) does not fire first.
+    result = brain.run("loop", scripted(["press return", "press up", "press down"]), execute, max_turns=3, trace_path=tmp_path / "t.jsonl")
     assert not result.done and result.stopped == "budget"
     assert len(result.turns) == 3
+
+
+def test_no_progress_stops_after_3_identical_command_turns(tmp_path: Path):
+    seen, execute = recorder()
+    result = brain.run("loop", scripted(["press return"] * 10), execute, max_turns=10, trace_path=tmp_path / "t.jsonl")
+    assert not result.done and result.stopped == "no_progress"
+    assert "identical" in result.summary
+    assert len(result.turns) == 3
+    assert '"reason": "no_progress"' in (tmp_path / "t.jsonl").read_text()
+
+
+def test_no_progress_stops_after_3_unchanged_frames(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+
+    def capture():
+        png = tmp_path / "same.png"
+        png.write_bytes(b"\x89PNG same frame")
+        return png
+
+    replies = iter(["click 1 1", "click 2 2", "click 3 3", "click 4 4", "click 5 5"])
+    result = brain.run(
+        "loop", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+    )
+    assert not result.done and result.stopped == "no_progress"
+    assert "unchanged screen" in result.summary
+    # Turn 1 sets the baseline frame; turns 2-4 are the 3 unchanged ones.
+    assert len(result.turns) == 4
+
+
+def test_wall_clock_cap_stops_before_the_next_turn(tmp_path: Path):
+    import time as _time
+
+    def chat(messages):
+        _time.sleep(0.02)
+        return "press return"
+
+    result = brain.run(
+        "loop", chat, lambda cmd: "executed", max_turns=10,
+        max_wall_time_s=0.01, trace_path=tmp_path / "t.jsonl",
+    )
+    assert not result.done and result.stopped == "wall_time"
+    assert len(result.turns) == 1
+    assert '"reason": "wall_time"' in (tmp_path / "t.jsonl").read_text()
 
 
 def test_no_commands_feeds_error_back():
