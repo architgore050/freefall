@@ -316,8 +316,8 @@ def render_summary(rows: list[dict]) -> str:
         lines.append(
             f"| {ablation} | {first['prompt_variant']} | {first['toolset']} "
             f"| {first['initial_frame']} | {first.get('thinking', 'off')} "
-            f"| {sum(r['verb_match'] for r in group)}/{len(group)} "
-            f"| {sum(r['exact_match'] for r in group)}/{len(group)} "
+            f"| {sum(r['verb_match'] for r in group)}/{len(group)} (n={len(group)}) "
+            f"| {sum(r['exact_match'] for r in group)}/{len(group)} (n={len(group)}) "
             f"| {sum(r['turns'] for r in group) / len(group):.1f} |"
         )
     lines.append("")

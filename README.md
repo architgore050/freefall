@@ -99,7 +99,7 @@ TTFT p95 42.9 s; the 24-32K TTFT jump is one-turn-at-a-time compaction re-prefil
 ### Speech and harness (headlines)
 
 - **Speech** (`evals/speech/RESULTS.md`): Parakeet STT WER 1.98% (LibriSpeech n=200), RTF 0.041; Piper synth RTF 0.068; Edge first-audio median 0.84 s (13/15 ≤1.01 s, max 8.0 s) → chosen timeouts connect 10 s / receive 20 s; command phrases 9/10 exact. Full tables: `docs/EVAL-RESULTS.md` §5.
-- **Harness eval** (`docs/harness-eval.md`): mock ablations baseline/minimal/initial-frame 5/6, restricted-tools 4/6; live run pending GPU. Summary: `docs/EVAL-RESULTS.md` §6.
+- **Harness eval** (`docs/harness-eval.md`): mock plumbing check (n=6 tasks, not model scores) baseline/minimal/initial-frame 5/6 (n=6), restricted-tools 4/6 (n=6); live run pending GPU. Summary: `docs/EVAL-RESULTS.md` §6.
 
 ### Hallucination and perception — all profiles
 

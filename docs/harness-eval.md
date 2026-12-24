@@ -75,14 +75,17 @@ The executor is `DryRun` in every eval run, mock or `--live`: commands are recor
 never executed on the desktop. A `--live` eval measures the real model under our
 harness without touching the user's desktop.
 
-### Mock results (2026-12-24, scripted provider)
+### Mock results (2026-12-24, scripted provider) — plumbing check, not model scores
 
-| ablation | prompt | toolset | initial frame | verb pass | exact pass | mean turns |
-|---|---|---|---|---|---|---|
-| baseline | full | full | False | 5/6 | 5/6 | 1.7 |
-| minimal-prompt | minimal | full | False | 5/6 | 5/6 | 1.7 |
-| restricted-tools | full | restricted | False | 4/6 | 4/6 | 1.5 |
-| initial-frame | full | full | True | 5/6 | 5/6 | 1.7 |
+n=6 tasks for every ablation below (one task = 17 points; never rank on
+these counts, and never quote them as percentages).
+
+| ablation | prompt | toolset | initial frame | verb pass | exact pass | n | mean turns |
+|---|---|---|---|---|---|---|---|
+| baseline | full | full | False | 5/6 | 5/6 | 6 | 1.7 |
+| minimal-prompt | minimal | full | False | 5/6 | 5/6 | 6 | 1.7 |
+| restricted-tools | full | restricted | False | 4/6 | 4/6 | 6 | 1.5 |
+| initial-frame | full | full | True | 5/6 | 5/6 | 6 | 1.7 |
 
 | task | baseline | minimal-prompt | restricted-tools | initial-frame |
 |---|---|---|---|---|

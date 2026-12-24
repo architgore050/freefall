@@ -109,6 +109,7 @@ def test_run_all_and_write_rows(tmp_path: Path, monkeypatch):
     summary = evalharness.write_rows(rows, out)
     assert len(out.read_text().splitlines()) == len(rows)
     assert "baseline" in summary.read_text()
+    assert "(n=6)" in summary.read_text()  # every score carries its n (audit F9)
 
 
 def test_evalharness_and_cli_run_send_identical_messages(tmp_path: Path, monkeypatch):
