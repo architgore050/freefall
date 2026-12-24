@@ -54,6 +54,9 @@ Coordinates: the model answers on a 0-1000 grid of the screenshot; `live.py` map
 
 ## Evals
 
+Summary only — full tables, protocols, caveats and raw-data paths:
+[`docs/EVAL-RESULTS.md`](docs/EVAL-RESULTS.md).
+
 ### Hardware
 
 Every number below was recorded on this exact machine - do not compare them with other hardware:
@@ -75,13 +78,15 @@ Every number below was recorded on this exact machine - do not compare them with
 | E | Qwen3.6-35B-A3B IQ3_XXS (UD) + mmproj | measured - hallucination/perception below |
 | F | Qwen4-35B-A3B NVFP4 pack on Basalt | measured - hallucination/perception below (ScreenSpot on old stack: 69.6%) |
 
-Profile A serve config: llama.cpp on `127.0.0.1:8080`, 32K ctx, MTP-8, q8_0 KV, `-fa on`, `-b 2048 -ub 512`, mmproj on GPU.
+Serve configs per profile: `docs/EVAL-RESULTS.md` §1 (`config/profiles.yaml`, `config/serve-{E,F}.sh`).
 
 ### Grounding quality - ScreenSpot-v2 desktop (306 items)
 
-| Profile | Accuracy | Latency / item | Notes |
-|---|---|---|---|
-| A | **96.4%** (295/306, 0 parse errors) | p50 1.77 s, p95 3.13 s (TTFT p50 1.42 s) | Old-stack A: 96.4%. **Thinking off** - the bench CLI default and `engines/bench/configs/llamacpp-A.json` send `enable_thinking: false`; the served template default is xhigh |
+| Profile | Accuracy | Latency / item |
+|---|---|---|
+| A | **96.4%** (295/306, 0 parse errors) | p50 1.77 s, p95 3.13 s (TTFT p50 1.42 s) |
+
+Thinking off (per-request `enable_thinking: false`); old-stack A also 96.4%, B 81.7%, D 95.8%. Detail: `docs/EVAL-RESULTS.md` §2.
 
 ### Latency - 30-step agent protocol (32K ctx, 40-token actions, 1080p image per step)
 
@@ -89,9 +94,12 @@ Profile A serve config: llama.cpp on `127.0.0.1:8080`, 32K ctx, MTP-8, q8_0 KV, 
 |---|---|---|---|
 | A | 38.6 s all steps - 2.7-3.3 s below 24K, 41.0 s at 24-32K | 117.3 | 794.4 (919 at 0-8K, 789 at 24-32K) |
 
-TTFT p95 42.9 s. The 24-32K jump is context compaction: it evicts one turn per step at the 32K limit, so that bucket re-prefills nearly the full prompt every step. Old-stack A decode reference: ~121 tok/s.
+TTFT p95 42.9 s; the 24-32K TTFT jump is one-turn-at-a-time compaction re-prefill. Per-bucket rows and raw JSON: `docs/EVAL-RESULTS.md` §3.
 
-Full protocol rows by context bucket, per-item records and raw JSON: `engines/results/A-eval-20261223/` (`LATENCY.md`, `latency-20261223-193459.json`, `quality-A-IQ3_S.md`, `-summary.json`, `-items.jsonl`).
+### Speech and harness (headlines)
+
+- **Speech** (`evals/speech/RESULTS.md`): Parakeet STT WER 1.98% (LibriSpeech n=200), RTF 0.041; Piper synth RTF 0.068; Edge first-audio median 0.84 s (13/15 ≤1.01 s, max 8.0 s) → chosen timeouts connect 10 s / receive 20 s; command phrases 9/10 exact. Full tables: `docs/EVAL-RESULTS.md` §5.
+- **Harness eval** (`docs/harness-eval.md`): mock ablations baseline/minimal/initial-frame 5/6, restricted-tools 4/6; live run pending GPU. Summary: `docs/EVAL-RESULTS.md` §6.
 
 ### Hallucination and perception — all profiles
 
