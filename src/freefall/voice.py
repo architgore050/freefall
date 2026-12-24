@@ -2,15 +2,17 @@
 
 One turn is one recording from the first Enter to the second. The microphone
 is open only between them (the pw-record child); nothing listens in between -
-no VAD, no wake word. STT is local Parakeet via sherpa-onnx; TTS is local
-Piper played through pw-play, and it speaks only the brain's ``say``/``done``
-texts - actions are never narrated.
+no VAD, no wake word. STT is local Parakeet via sherpa-onnx; TTS is the
+keyless Edge neural endpoint played through pw-play, and it speaks only the
+brain's ``say``/``done`` texts - actions are never narrated.
 """
 
 from __future__ import annotations
 
+import asyncio
 import signal
 import subprocess
+import sys
 import tempfile
 import wave
 from pathlib import Path
@@ -23,7 +25,13 @@ from .commands import Command
 
 SPEECH_MODELS = Path.home() / "ai-stack" / "speech" / "models"
 STT_MODEL_DIR = SPEECH_MODELS / "parakeet-tdt-0.6b-v2-int8"
-PIPER_MODEL = SPEECH_MODELS / "piper" / "en_US-lessac-medium.onnx"
+
+# Edge TTS timeouts, from the measured bench (evals/speech, 2026-12-24):
+# first-audio median 0.84 s, 13/15 <= 1.01 s, worst 8.0 s (cold connect).
+# The old stack's <=2.5 s bound fired falsely on exactly that outlier, so:
+EDGE_VOICE = "en-US-AriaNeural"
+EDGE_CONNECT_TIMEOUT_S = 10  # bounds a dead network; friendlier than the old 2.5 s (edge-tts wants int seconds)
+EDGE_RECEIVE_TIMEOUT_S = 20  # stall guard between streamed chunks (normally ms)
 
 SAMPLE_RATE = 16000
 
@@ -134,33 +142,51 @@ class STT:
 
 
 class TTS:
-    """Piper en_US-lessac-medium -> WAV -> pw-play on the local speakers."""
+    """Edge neural TTS (keyless) -> MP3 -> pw-play on the local speakers.
 
-    def __init__(self, model: Path = PIPER_MODEL, player: tuple[str, ...] = ("pw-play",)):
-        self.model = Path(model)
+    The single TTS path for now (user decision, 2026-12-24). On any failure
+    (offline, timeout, endpoint error) it warns on stderr and speaks nothing;
+    the text answer is already on screen. A local fallback is a later step.
+    """
+
+    def __init__(self, voice_name: str = EDGE_VOICE, player: tuple[str, ...] = ("pw-play",)):
+        self.voice_name = voice_name
         self.player = player
-        self._voice = None
 
-    def _load(self):
-        if self._voice is None:
-            from piper import PiperVoice
+    async def _synthesize(self, text: str) -> bytes:
+        import edge_tts
 
-            self._voice = PiperVoice.load(str(self.model))
-        return self._voice
+        comm = edge_tts.Communicate(
+            text,
+            self.voice_name,
+            connect_timeout=EDGE_CONNECT_TIMEOUT_S,
+            receive_timeout=EDGE_RECEIVE_TIMEOUT_S,
+        )
+        buf = bytearray()
+        async for item in comm.stream():
+            if item.get("type") == "audio" and item.get("data"):
+                buf.extend(item["data"])
+        return bytes(buf)
 
     def speak(self, text: str) -> None:
         text = text.strip()
         if not text:
             return
-        voice = self._load()
-        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
-            wav = Path(fh.name)
         try:
-            with wave.open(str(wav), "wb") as wf:
-                voice.synthesize_wav(text, wf)
-            subprocess.run([*self.player, str(wav)], check=False)
+            mp3 = asyncio.run(self._synthesize(text))
+        except Exception as exc:  # offline / timeout / endpoint error: stay silent, don't hang the turn
+            print(f"freefall voice: TTS failed ({type(exc).__name__}: {exc}); answer shown as text", file=sys.stderr)
+            return
+        if not mp3:
+            print("freefall voice: TTS returned no audio; answer shown as text", file=sys.stderr)
+            return
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as fh:
+            path = Path(fh.name)
+            fh.write(mp3)
+        try:
+            subprocess.run([*self.player, str(path)], check=False)
         finally:
-            wav.unlink(missing_ok=True)
+            path.unlink(missing_ok=True)
 
 
 def voice_loop(
