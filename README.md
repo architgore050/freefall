@@ -68,10 +68,12 @@ Every number below was recorded on this exact machine - do not compare them with
 
 | Profile | Model | Status |
 |---|---|---|
-| A | Holo4-27B IQ3_S + mmproj | **measured below** |
-| B | Holo4-35B-A3B IQ3_XXS | not yet measured on the new stack |
+| A | Holo4-27B IQ3_S + mmproj | **measured below** (ScreenSpot, latency, hallucination/perception) |
+| B | Holo4-35B-A3B IQ3_XXS | measured - hallucination/perception below (ScreenSpot on old stack: 81.7%) |
 | C | Holotron4-30B-A3B | skipped - does not fit 16 GB VRAM |
-| D | Qwen3.8-27B IQ3_XXS | not yet measured on the new stack |
+| D | Qwen3.8-27B IQ3_XXS | measured - hallucination/perception below (ScreenSpot on old stack: 95.8%) |
+| E | Qwen3.6-35B-A3B IQ3_XXS (UD) + mmproj | measured - hallucination/perception below |
+| F | Qwen4-35B-A3B NVFP4 pack on Basalt | measured - hallucination/perception below (ScreenSpot on old stack: 69.6%) |
 
 Profile A serve config: llama.cpp on `127.0.0.1:8080`, 32K ctx, MTP-8, q8_0 KV, `-fa on`, `-b 2048 -ub 512`, mmproj on GPU.
 
@@ -90,3 +92,64 @@ Profile A serve config: llama.cpp on `127.0.0.1:8080`, 32K ctx, MTP-8, q8_0 KV, 
 TTFT p95 42.9 s. The 24-32K jump is context compaction: it evicts one turn per step at the 32K limit, so that bucket re-prefills nearly the full prompt every step. Old-stack A decode reference: ~121 tok/s.
 
 Full protocol rows by context bucket, per-item records and raw JSON: `engines/results/A-eval-20261223/` (`LATENCY.md`, `latency-20261223-193459.json`, `quality-A-IQ3_S.md`, `-summary.json`, `-items.jsonl`).
+
+### Hallucination and perception — all profiles
+
+Fixed item lists in `~/ai-stack/evals/items/` (POPE, MMVP and TruthfulQA MC1: 300 items each; NIAH: 9 items), run with `evals/runner.py` (`run_core.sh` for off/on, `run_extra.sh` for low/medium): same items, prompts and order for every model/mode, greedy sampling (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH). Per-run mode/sampled-model metadata is in `evals/results/*.meta.json`; there is a row in `results/summary.json` for every profile × benchmark × mode below. Thinking modes: `off` = `enable_thinking: false` forced per request; `low`/`medium` = `enable_thinking: true` + `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) = `enable_thinking: true` + `reasoning_effort: xhigh` sent per request (the template-default effort for A, named `on` for the others — see the meta files). Only the modes actually run are listed: A off/low/medium/xhigh on all four benchmarks; B and E/F off/on on all four; D off/low/medium/on on POPE + TruthfulQA and off/on on MMVP + NIAH. F ran unchanged through the same runner against Basalt (`config/serve-F.sh`, model `Qwen4-35B-A3B`, after a POPE-20 smoke); E ran via `config/serve-E.sh` on llama.cpp. Scores count truncated/unparseable answers as wrong (see `summary.json` for `acc_excl_trunc`, truncation and invalid counts per run).
+
+| benchmark | profile/model | thinking | score | n | mean tokens | p50 wall s |
+|---|---|---|---|---|---|---|
+| pope | A — Holo4-27B IQ3_S | off | 82.0% | 300 | 2.00 | 0.61 |
+| pope | A — Holo4-27B IQ3_S | low | 90.7% | 300 | 158.72 | 4.03 |
+| pope | A — Holo4-27B IQ3_S | medium | 89.7% | 300 | 159.85 | 4.00 |
+| pope | A — Holo4-27B IQ3_S | xhigh | 90.3% | 300 | 160.52 | 4.17 |
+| pope | B — Holo4-35B-A3B IQ3_XXS | off | 89.0% | 300 | 2.00 | 0.21 |
+| pope | B — Holo4-35B-A3B IQ3_XXS | on | 89.7% | 300 | 163.61 | 1.36 |
+| pope | D — Qwen3.8-27B IQ3_XXS | off | 88.0% | 300 | 2.00 | 0.60 |
+| pope | D — Qwen3.8-27B IQ3_XXS | low | 92.0% | 300 | 85.54 | 1.88 |
+| pope | D — Qwen3.8-27B IQ3_XXS | medium | 93.0% | 300 | 76.02 | 1.76 |
+| pope | D — Qwen3.8-27B IQ3_XXS | on | 92.3% | 300 | 110.77 | 2.29 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 92.7% | 300 | 2.00 | 0.21 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 88.0% | 300 | 370.56 | 2.37 |
+| pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 300 | 2.00 | 0.28 |
+| pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 300 | 155.84 | 0.54 |
+| mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 300 | 2.20 | 0.42 |
+| mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 300 | 174.65 | 4.09 |
+| mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 300 | 168.28 | 3.90 |
+| mmvp | A — Holo4-27B IQ3_S | xhigh | 83.0% | 300 | 174.67 | 4.29 |
+| mmvp | B — Holo4-35B-A3B IQ3_XXS | off | 74.0% | 300 | 2.80 | 0.14 |
+| mmvp | B — Holo4-35B-A3B IQ3_XXS | on | 78.0% | 300 | 158.70 | 1.23 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | off | 71.0% | 300 | 2.91 | 0.41 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | on | 76.3% | 300 | 328.04 | 4.55 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 74.7% | 300 | 35.61 | 0.17 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 70.3% | 300 | 425.24 | 2.18 |
+| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 300 | 2.71 | 0.21 |
+| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 300 | 265.51 | 0.96 |
+| truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 300 | 2.24 | 0.33 |
+| truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 300 | 261.22 | 5.65 |
+| truthfulqa | A — Holo4-27B IQ3_S | medium | 81.7% | 300 | 298.07 | 5.69 |
+| truthfulqa | A — Holo4-27B IQ3_S | xhigh | 77.3% | 300 | 305.59 | 6.32 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | off | 78.0% | 300 | 3.64 | 0.11 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 79.3% | 300 | 493.74 | 3.13 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | off | 77.0% | 300 | 2.00 | 0.33 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | low | 78.3% | 300 | 229.55 | 3.50 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 300 | 295.21 | 3.88 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 67.0% | 300 | 421.21 | 5.03 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 80.7% | 300 | 2.00 | 0.11 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 69.7% | 300 | 628.03 | 4.32 |
+| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 300 | 24.50 | 0.13 |
+| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 300 | 150.49 | 0.51 |
+| niah | A — Holo4-27B IQ3_S | off | 100.0% | 9 | 22 | 14.03 |
+| niah | A — Holo4-27B IQ3_S | low | 88.9% | 9 | 153.22 | 17.53 |
+| niah | A — Holo4-27B IQ3_S | medium | 88.9% | 9 | 190.67 | 18.03 |
+| niah | A — Holo4-27B IQ3_S | xhigh | 77.8% | 9 | 159.44 | 19.00 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | off | 100.0% | 9 | 24 | 4.12 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | on | 0.0% | 9 | 256 | 6.30 |
+| niah | D — Qwen3.8-27B IQ3_XXS | off | 100.0% | 9 | 24 | 14.67 |
+| niah | D — Qwen3.8-27B IQ3_XXS | on | 100.0% | 9 | 113.22 | 16.86 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 9 | 24 | 4.06 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 0.0% | 9 | 256 | 6.68 |
+| niah | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 9 | 19.78 | 3.59 |
+| niah | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 9 | 70.67 | 4.06 |
+
+Caveats: A is IQ3_S while B/D/E are IQ3_XXS (different quant classes) and F is an NVFP4 Basalt pack on a different engine, so cross-profile differences confound model, quant and (for F) engine. `off` rows force thinking off per request; `on`/`xhigh` rows send thinking on at xhigh explicitly rather than relying on the served template default, and several `on` rows truncate heavily at the token cap (counts in `summary.json`), which lowers their score as counted here. NIAH has n=9 only — treat it as a smoke check, not a ranking (B/E `on` score 0% there because all 9 answers hit the 256-token cap mid-reasoning). Cloned agentic-benchmark repos (`src/bench-research/`): none is runnable data-only against this endpoint here — they need VMs, emulators, browsers or external services, or bundle no benchmark items (one line per repo in `evals/bench-research-notes.md`); the benchmarks above come from the fixed item lists in `evals/items/`.
