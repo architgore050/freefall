@@ -28,13 +28,14 @@ def test_screenshot_is_non_interactive_and_the_file_is_moved(tmp_path: Path):
             return FakeProxy()
 
         async def request(self, iface, method, *args, options=None, timeout_s=300.0):
-            calls.append((method, args, options))
+            calls.append((method, args, options, timeout_s))
             return {"uri": Variant("s", saved.as_uri())}
 
     result = asyncio.run(observe._screenshot(FakeConn(), target))
     assert result == target
     assert len(calls) == 1
-    method, args, options = calls[0]
+    method, args, options, timeout_s = calls[0]
+    assert timeout_s == 15.0  # non-interactive: not the 300s consent timeout (F7)
     assert (method, args) == ("screenshot", ("",))
     assert options["interactive"].value is False
     assert "handle_token" not in options  # added by PortalConnection.request

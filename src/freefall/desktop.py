@@ -228,6 +228,12 @@ class Desktop:
                 "cursor_mode": Variant("u", CURSOR_HIDDEN),
             },
         )
+        # No restore-token persistence yet (audit F7 deferred in FIX-LANE):
+        # a persisted ScreenCast restore token could skip the picker, but not
+        # this RemoteDesktop consent, and its semantics (token returned in
+        # Start results; an invalid/non-monitor token must be discarded and
+        # retried once, AGENTS §6) can only be validated in a live dialog
+        # cycle with the user present to approve. Do not fake it unattended.
         print(CONSENT_LINE, flush=True)
         print(PICKER_LINE, flush=True)
         results = await self._conn.request(self._rd, "start", self._session, "")

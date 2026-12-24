@@ -91,7 +91,12 @@ class PortalConnection:
         options: dict | None = None,
         timeout_s: float = 300.0,
     ) -> dict:
-        """Call a Request-answering portal method and return its results."""
+        """Call a Request-answering portal method and return its results.
+
+        The 300 s default is for interactive calls where a human must answer
+        a GNOME consent dialog; pass a short ``timeout_s`` for
+        non-interactive calls (see observe.SCREENSHOT_TIMEOUT_S).
+        """
         token = self.next_token()
         opts = dict(options or {})
         opts["handle_token"] = Variant("s", token)

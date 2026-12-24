@@ -21,6 +21,11 @@ from .portal import OBJECT, PORTAL, PortalConnection
 
 SCREENSHOT = "org.freedesktop.portal.Screenshot"
 
+# Non-interactive screenshot: nobody is being waited on, so this must not
+# inherit the portal's 300 s consent timeout (audit F7) - a dead screenshot
+# portal should fail in ~15 s, not hang the brain for five minutes.
+SCREENSHOT_TIMEOUT_S = 15.0
+
 
 class CaptureError(RuntimeError):
     """The screenshot was not taken."""
@@ -29,7 +34,9 @@ class CaptureError(RuntimeError):
 async def _screenshot(conn: PortalConnection, path: Path) -> Path:
     proxy = await conn.proxy(PORTAL, OBJECT)
     iface = proxy.get_interface(SCREENSHOT)
-    results = await conn.request(iface, "screenshot", "", options={"interactive": Variant("b", False)})
+    results = await conn.request(
+        iface, "screenshot", "", options={"interactive": Variant("b", False)}, timeout_s=SCREENSHOT_TIMEOUT_S
+    )
     uri = results.get("uri")
     if uri is None:
         raise CaptureError("the screenshot portal answered without a uri")
