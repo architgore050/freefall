@@ -27,6 +27,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .dryrun import DryRun
 from .prompt import build_system
+from .provider import THINKING_MODES
 
 # 1x1 transparent PNG: bytes only need to survive image_part (mock capture).
 _FAKE_PNG = bytes.fromhex(
@@ -197,8 +198,17 @@ def run_task(
     provider_name: str = "mock",
     max_turns: int = 5,
     capture=None,
+    thinking: str = "off",
 ) -> dict:
-    """One task through brain.run with a DryRun executor; returns a JSONL row."""
+    """One task through brain.run with a DryRun executor; returns a JSONL row.
+
+    ``thinking`` is the mode the live chat callable was built with (see
+    provider.THINKING_MODES); it is recorded on every row so a run is never
+    silently compared against a different thinking regime. Mock rows record
+    it too (the scripted provider ignores it).
+    """
+    if thinking not in THINKING_MODES:
+        raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
     system = build_system(variant=ablation.prompt_variant)
     seen: list[list[dict]] = []
 
@@ -216,6 +226,7 @@ def run_task(
             "prompt_sha256": hashlib.sha256(system.encode()).hexdigest()[:12],
             "toolset": ablation.toolset,
             "initial_frame": ablation.initial_frame,
+            "thinking": thinking,
         }
         try:
             result = brain.run(
@@ -268,6 +279,7 @@ def run_all(
     provider_name: str = "mock",
     max_turns: int = 5,
     capture_factory=None,
+    thinking: str = "off",
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -283,6 +295,7 @@ def run_all(
                     provider_name=provider_name,
                     max_turns=max_turns,
                     capture=capture,
+                    thinking=thinking,
                 )
             )
     return rows
@@ -294,15 +307,15 @@ def mock_chat_factory(task: Task) -> ScriptedChat:
 
 def render_summary(rows: list[dict]) -> str:
     lines = [
-        "| ablation | prompt | toolset | initial frame | verb pass | exact pass | mean turns |",
-        "|---|---|---|---|---|---|---|",
+        "| ablation | prompt | toolset | initial frame | thinking | verb pass | exact pass | mean turns |",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for ablation in dict.fromkeys(r["ablation"] for r in rows):
         group = [r for r in rows if r["ablation"] == ablation]
         first = group[0]
         lines.append(
             f"| {ablation} | {first['prompt_variant']} | {first['toolset']} "
-            f"| {first['initial_frame']} "
+            f"| {first['initial_frame']} | {first.get('thinking', 'off')} "
             f"| {sum(r['verb_match'] for r in group)}/{len(group)} "
             f"| {sum(r['exact_match'] for r in group)}/{len(group)} "
             f"| {sum(r['turns'] for r in group) / len(group):.1f} |"

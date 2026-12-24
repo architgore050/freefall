@@ -87,6 +87,28 @@ def test_connection_failures_are_classified_retryable(monkeypatch):
     assert excinfo.value.retryable
 
 
+def test_thinking_mode_is_sent_explicitly(monkeypatch):
+    bodies = []
+
+    def fake_post(url, body, timeout_s):
+        bodies.append(body)
+        return _raw("ok")
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    import json
+
+    kwargs_of = lambda mode: json.loads(
+        provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5, thinking=mode) and bodies[-1]
+    )["chat_template_kwargs"]
+
+    assert kwargs_of("off") == {"enable_thinking": False}
+    assert kwargs_of("on") == {"enable_thinking": True, "reasoning_effort": "xhigh"}
+    assert kwargs_of("medium") == {"enable_thinking": True, "reasoning_effort": "medium"}
+    with pytest.raises(ValueError):
+        provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5, thinking="max")
+    assert len(bodies) == 3  # the invalid mode never reached the wire
+
+
 def test_cli_default_timeout_is_600s(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FREEFALL_MODEL_LOG_DIR", str(tmp_path / "model-io"))

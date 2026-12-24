@@ -139,6 +139,17 @@ def test_evalharness_and_cli_run_send_identical_messages(tmp_path: Path, monkeyp
     assert sent[0][1]["content"] == f"Task: {task_text}"
 
 
+def test_thinking_mode_is_recorded_per_row():
+    task = evalharness.TASKS[0]
+    default = evalharness.run_task(task, evalharness.mock_chat_factory(task))
+    explicit = evalharness.run_task(task, evalharness.mock_chat_factory(task), thinking="medium")
+    assert default["thinking"] == "off"
+    assert explicit["thinking"] == "medium"
+    assert "| thinking |" in evalharness.render_summary([default])
+    with pytest.raises(ValueError):
+        evalharness.run_task(task, evalharness.mock_chat_factory(task), thinking="max")
+
+
 def test_cli_evalharness_mock_writes_jsonl_and_summary(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)

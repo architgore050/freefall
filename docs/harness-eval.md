@@ -55,7 +55,8 @@ task: same system prompt string, same `Task: ...` user message.
   scorer cannot be rigged to pass).
 - **Scoring** per run: verb-sequence match and exact-line match against the
   expected command sequence, turns used, `done`/`stopped`, parse-error count,
-  whether an image was actually sent, and the sha256 prefix of the exact system
+  whether an image was actually sent, the thinking mode the run was built
+  with (`thinking`, see below), and the sha256 prefix of the exact system
   prompt sent (so a row proves which prompt produced it).
 - **Output**: JSONL rows + a Markdown summary table (`--out runs/<...>.jsonl`
   writes `<same>.md` beside it). Mock artifacts: `runs/evalharness-mock-20261224.jsonl`
@@ -126,6 +127,37 @@ frame per task; GNOME consent may appear). `--live` eval requests go through
 `ModelLog` under `~/ai-stack/logs/model-io/<stamp>-evalharness/` like every other
 brain run (AGENTS §2b). The model on :8080 must be profile A for the `--model
 holo4-27b` default to match what is served; adjust both together for other profiles.
+
+## Thinking modes — explicit, recorded, never compared across regimes (F2)
+
+Thinking mode used to be a hidden hardcoded `enable_thinking: false` in the
+live provider, while the bench and profile defaults said other things — the
+same word "on"/"off" described different wire formats per surface. Now every
+freefall surface takes `--thinking off|on|low|medium|xhigh` (default `off`)
+and sends it explicitly per call (`provider.THINKING_MODES` /
+`_thinking_kwargs`); the evalharness records it on every row and in its
+summary table, and the model-io log carries it verbatim:
+
+| mode | wire format (`chat_template_kwargs`) |
+|---|---|
+| `off` (freefall default) | `{"enable_thinking": false}` |
+| `on` | `{"enable_thinking": true, "reasoning_effort": "xhigh"}` — identical to `xhigh`; `on` is the bench runner's label for this |
+| `low` / `medium` / `xhigh` | `{"enable_thinking": true, "reasoning_effort": "<mode>"}` |
+
+Where the defaults still differ from the bench (documented, not hidden —
+do not rank numbers across these rows):
+
+| axis | freefall live / evalharness `--live` | bench ScreenSpot / latency protocol | bench hallucination runner (`~/ai-stack/evals/`) |
+|---|---|---|---|
+| thinking | `off` unless `--thinking` says otherwise | off | per-row `off`/`on`/`low`/`medium`/`xhigh` (in each row's `.meta.json`) |
+| max_tokens | 32768 per reply | 40-token action budget | per-run cap (see README/EVAL-RESULTS; HALLU-3 owns those numbers) |
+| sampling | temperature 0.2 (provider default) | greedy | greedy (temperature 0, top_k 1, seed 42) |
+
+`off` stays the freefall default because it was *measured* right for
+actions: low-effort thinking burned the whole 40-token bench action budget
+(0/15 steps emitted an action). A bench number at thinking-off/40-tokens
+describes that protocol, not the live product at 32768 tokens — compare only
+rows with the same recorded thinking mode.
 
 ## Raw model vs harness — how to read the two score sets together
 

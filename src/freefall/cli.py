@@ -63,6 +63,7 @@ class _Session:
                 timeout_s=args.timeout,
                 model_log=self.model_log,
                 turn=calls["n"],
+                thinking=args.thinking,
             )
 
         self.chat = chat
@@ -91,7 +92,7 @@ class _Session:
         print(
             f"freefall: {self.base_url} model={self.args.model} max_turns={self.args.max_turns} "
             f"max_wall_time={getattr(self.args, 'max_wall_time', 600.0)} "
-            f"max_tokens={self.args.max_tokens} mode={mode} observe={self.args.observe}"
+            f"max_tokens={self.args.max_tokens} thinking={self.args.thinking} mode={mode} observe={self.args.observe}"
         )
         print(f"trace: {self.trace}")
         print(f"model io: {self.model_log.path}")
@@ -195,6 +196,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 timeout_s=args.timeout,
                 model_log=model_log,
                 turn=calls["n"],
+                thinking=args.thinking,
             )
 
         def capture_factory(task, ablation):
@@ -216,6 +218,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             provider_name="live",
             max_turns=args.max_turns,
             capture_factory=capture_factory,
+            thinking=args.thinking,
         )
         print(f"model io: {model_log.path}")
     else:
@@ -225,6 +228,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             ablations=ablations,
             provider_name="mock",
             max_turns=args.max_turns,
+            thinking=args.thinking,
             capture_factory=lambda task, ab: evalharness.fake_capture(tmp / f"{task.id}.png")
             if ab.initial_frame
             else None,
@@ -251,6 +255,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")
     p.add_argument("--live", action="store_true", help="execute commands on the real desktop (default: dry run)")
     p.add_argument("--observe", action="store_true", help="capture the screen and send it with the task")
+    p.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call (default off; on=xhigh)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -273,6 +278,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5; eval protocol, not the product budget)")
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
+    eval_cmd.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call and recorded per row (default off; on=xhigh)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
     eval_cmd.set_defaults(fn=_evalharness)

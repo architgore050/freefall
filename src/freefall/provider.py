@@ -61,6 +61,23 @@ def _post(url: str, body: bytes, timeout_s: float) -> dict:
         raise ProviderError(f"{url} timed out after {timeout_s:.0f}s", retryable=True) from exc
 
 
+# Thinking modes (audit F2): one explicit vocabulary shared by the live CLI,
+# the eval harness and the bench hallucination runner. "on" is the bench
+# runner's label for enable_thinking=true + reasoning_effort=xhigh, so "on"
+# and "xhigh" send the identical wire format; the mode actually sent is
+# recorded per evalharness run. Default "off" is the measured live policy
+# (thinking burned the whole 40-token action budget in the bench protocol).
+THINKING_MODES = ("off", "on", "low", "medium", "xhigh")
+
+
+def _thinking_kwargs(mode: str) -> dict:
+    if mode not in THINKING_MODES:
+        raise ValueError(f"unknown thinking mode {mode!r} (want one of {THINKING_MODES})")
+    if mode == "off":
+        return {"enable_thinking": False}
+    return {"enable_thinking": True, "reasoning_effort": "xhigh" if mode == "on" else mode}
+
+
 def _response(raw: dict) -> dict:
     """The raw reply, field for field: content, reasoning, tool calls, finish, usage."""
     choice = (raw.get("choices") or [{}])[0] or {}
@@ -86,12 +103,15 @@ def chat(
     turn: int = 0,
     retries: int = 1,
     retry_delay_s: float = 2.0,
+    thinking: str = "off",
 ) -> str:
     """Send the conversation and return the assistant text.
 
     Timeout/connection failures are retried ``retries`` times (default 1)
     after ``retry_delay_s``; every attempt is logged. Other failures (HTTP
-    errors, unexpected shapes) raise immediately.
+    errors, unexpected shapes) raise immediately. ``thinking`` (default
+    "off", see THINKING_MODES) is sent explicitly on every call and appears
+    verbatim in the model-io log.
     """
     if retries < 0:
         raise ValueError(f"retries must be >= 0, got {retries}")
@@ -102,7 +122,7 @@ def chat(
         "temperature": temperature,
         "stream": False,
         # request-level only: the served template reads enable_thinking
-        "chat_template_kwargs": {"enable_thinking": False},
+        "chat_template_kwargs": _thinking_kwargs(thinking),
     }
     body = json.dumps(payload).encode()
     raw = None
