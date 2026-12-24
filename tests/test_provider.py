@@ -1,7 +1,11 @@
 import base64
+import urllib.error
 from pathlib import Path
 
-from freefall.provider import image_part
+import pytest
+
+from freefall import cli, provider
+from freefall.provider import ProviderError, image_part
 
 
 def test_image_part_is_an_openai_image_data_url(tmp_path: Path):
@@ -12,3 +16,86 @@ def test_image_part_is_an_openai_image_data_url(tmp_path: Path):
     url = part["image_url"]["url"]
     assert url.startswith("data:image/png;base64,")
     assert base64.b64decode(url.split(",", 1)[1]) == png.read_bytes()
+
+
+def _raw(text: str) -> dict:
+    return {"choices": [{"message": {"content": text}}]}
+
+
+def test_retryable_timeout_is_retried_once_then_succeeds(monkeypatch):
+    calls = []
+
+    def fake_post(url, body, timeout_s):
+        calls.append(url)
+        if len(calls) == 1:
+            raise ProviderError("timed out", retryable=True)
+        return _raw("ok")
+
+    sleeps = []
+    monkeypatch.setattr(provider, "_post", fake_post)
+    monkeypatch.setattr(provider.time, "sleep", lambda s: sleeps.append(s))
+    logged = []
+
+    class FakeLog:
+        def write(self, turn, payload, response):
+            logged.append(response)
+
+    text = provider.chat(
+        "http://x/v1", "m", [{"role": "user", "content": "hi"}],
+        max_tokens=10, timeout_s=5, model_log=FakeLog(),
+    )
+    assert text == "ok"
+    assert len(calls) == 2
+    assert sleeps == [2.0]
+    assert logged[0] == {"error": "timed out"}  # failed attempt is logged too
+
+
+def test_non_retryable_error_is_not_retried(monkeypatch):
+    calls = []
+
+    def fake_post(url, body, timeout_s):
+        calls.append(url)
+        raise ProviderError("HTTP 500")
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    with pytest.raises(ProviderError):
+        provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5)
+    assert len(calls) == 1
+
+
+def test_retryable_error_raises_after_the_one_retry(monkeypatch):
+    calls = []
+
+    def fake_post(url, body, timeout_s):
+        calls.append(url)
+        raise ProviderError("cannot reach", retryable=True)
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    monkeypatch.setattr(provider.time, "sleep", lambda s: None)
+    with pytest.raises(ProviderError):
+        provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5)
+    assert len(calls) == 2  # initial attempt + exactly one retry
+
+
+def test_connection_failures_are_classified_retryable(monkeypatch):
+    def raising_urlopen(req, timeout=None):
+        raise urllib.error.URLError("timed out")
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", raising_urlopen)
+    with pytest.raises(ProviderError) as excinfo:
+        provider._post("http://x/chat", b"{}", 5)
+    assert excinfo.value.retryable
+
+
+def test_cli_default_timeout_is_600s(tmp_path: Path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FREEFALL_MODEL_LOG_DIR", str(tmp_path / "model-io"))
+    seen = {}
+
+    def fake_chat(base_url, model, messages, **kwargs):
+        seen.update(kwargs)
+        return 'done "ok"'
+
+    monkeypatch.setattr(provider, "chat", fake_chat)
+    assert cli.main(["run", "--text", "hi"]) == 0
+    assert seen["timeout_s"] == 600.0

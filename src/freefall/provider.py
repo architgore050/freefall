@@ -16,13 +16,23 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
 
 class ProviderError(RuntimeError):
-    """The endpoint failed; the message says what, never the key."""
+    """The endpoint failed; the message says what, never the key.
+
+    ``retryable`` is set only for timeout / connection failures: re-sending
+    the same chat turn is safe because no command executes before a reply
+    parses, so one retry costs seconds and loses no progress.
+    """
+
+    def __init__(self, message: str, *, retryable: bool = False):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def image_part(png: Path) -> dict:
@@ -46,9 +56,9 @@ def _post(url: str, body: bytes, timeout_s: float) -> dict:
         detail = exc.read().decode("utf-8", "replace")[:300]
         raise ProviderError(f"HTTP {exc.code} from {url}: {detail}") from exc
     except urllib.error.URLError as exc:
-        raise ProviderError(f"cannot reach {url}: {exc.reason}") from exc
+        raise ProviderError(f"cannot reach {url}: {exc.reason}", retryable=True) from exc
     except TimeoutError as exc:
-        raise ProviderError(f"{url} timed out after {timeout_s:.0f}s") from exc
+        raise ProviderError(f"{url} timed out after {timeout_s:.0f}s", retryable=True) from exc
 
 
 def _response(raw: dict) -> dict:
@@ -74,8 +84,17 @@ def chat(
     temperature: float = 0.2,
     model_log=None,
     turn: int = 0,
+    retries: int = 1,
+    retry_delay_s: float = 2.0,
 ) -> str:
-    """Send the conversation and return the assistant text."""
+    """Send the conversation and return the assistant text.
+
+    Timeout/connection failures are retried ``retries`` times (default 1)
+    after ``retry_delay_s``; every attempt is logged. Other failures (HTTP
+    errors, unexpected shapes) raise immediately.
+    """
+    if retries < 0:
+        raise ValueError(f"retries must be >= 0, got {retries}")
     payload = {
         "model": model,
         "messages": messages,
@@ -86,12 +105,18 @@ def chat(
         "chat_template_kwargs": {"enable_thinking": False},
     }
     body = json.dumps(payload).encode()
-    try:
-        raw = _post(f"{base_url.rstrip('/')}/chat/completions", body, timeout_s)
-    except ProviderError as exc:
-        if model_log is not None:
-            model_log.write(turn, payload, {"error": str(exc)})
-        raise
+    raw = None
+    for attempt in range(retries + 1):
+        try:
+            raw = _post(f"{base_url.rstrip('/')}/chat/completions", body, timeout_s)
+            break
+        except ProviderError as exc:
+            if model_log is not None:
+                model_log.write(turn, payload, {"error": str(exc)})
+            if exc.retryable and attempt < retries:
+                time.sleep(retry_delay_s)
+                continue
+            raise
     if model_log is not None:
         model_log.write(turn, payload, _response(raw))
     try:

@@ -22,6 +22,12 @@ from .model_log import ModelLog
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MODEL = "holo4-27b"
+# Per-call timeout derivation (audit F3): profile-A decode ~117 tok/s makes a
+# max_tokens=32768 reply ~280 s, plus measured 32K-compaction TTFT p95 42.9 s
+# (docs/EVAL-RESULTS.md §3) => ~323 s worst case. 600 s/call covers that with
+# headroom and matches the eval runner; provider.chat adds one retry on
+# timeout/connection errors. (Was 120 s, which a long reply cannot fit inside.)
+DEFAULT_TIMEOUT_S = 600.0
 
 
 class _Session:
@@ -234,7 +240,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
     p.add_argument("--max-turns", type=int, default=10, help="turn budget (default 10)")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
-    p.add_argument("--timeout", type=float, default=120.0, help="seconds per model call (default 120)")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")
     p.add_argument("--live", action="store_true", help="execute commands on the real desktop (default: dry run)")
     p.add_argument("--observe", action="store_true", help="capture the screen and send it with the task")
@@ -259,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
     eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5)")
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
-    eval_cmd.add_argument("--timeout", type=float, default=120.0, help="seconds per model call (default 120)")
+    eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
     eval_cmd.set_defaults(fn=_evalharness)
