@@ -290,6 +290,38 @@ def run_osworld_task(task_text, chat, executor: OSWorldExecutor, *, max_turns=20
     )
 
 
+def run_osworld_env_task(env, task_config, chat, frames_dir, *, max_turns=20, **brain_kwargs):
+    """Reset an OSWorld ``DesktopEnv``, drive one task through the harness,
+    then score with the env's own evaluator (independent predicate).
+
+    ``env`` is duck-typed: ``reset(task_config)``, ``controller`` (the
+    ``OSWorldExecutor`` controller contract), ``vm_screen_size`` and
+    ``evaluate() -> float``. Actions go straight to the controller, so
+    ``env.action_history`` is not populated; tasks whose evaluator reads
+    action history (e.g. the infeasible guard) must be excluded by the
+    caller. The returned row keeps the model's ``done`` claim and the
+    env score side by side — harness score vs claimed done is the point.
+
+    Raises whatever ``reset``/``evaluate`` raise; the caller records infra
+    failures per task instead of aborting the batch.
+    """
+    env.reset(task_config)
+    executor = OSWorldExecutor(env.controller, Path(frames_dir), tuple(env.vm_screen_size))
+    result = run_osworld_task(
+        task_config["instruction"], chat, executor, max_turns=max_turns, **brain_kwargs
+    )
+    return {
+        "task_id": task_config.get("id"),
+        "instruction": task_config["instruction"],
+        "done_claimed": result.done,
+        "stopped": result.stopped,
+        "summary": result.summary,
+        "turns": len(result.turns),
+        "score": float(env.evaluate()),
+        "commands": [c.line for turn in result.turns for c in turn.commands],
+    }
+
+
 def _saw_image(messages_seen: list[list[dict]]) -> bool:
     for messages in messages_seen:
         for msg in messages:

@@ -242,6 +242,37 @@ def test_osworld_executor_capture_writes_png(tmp_path):
         empty.capture()
 
 
+def test_osworld_env_task_scores_independently_of_done_claim(tmp_path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+
+    class FakeEnv:
+        def __init__(self):
+            self.controller = _FakeOSWorldController((1920, 1080))
+            self.vm_screen_size = (1920, 1080)
+            self.reset_with = None
+
+        def reset(self, task_config):
+            self.reset_with = task_config
+            return {}
+
+        def evaluate(self):
+            return 0.0  # VM state says the task failed, whatever the model claims
+
+    env = FakeEnv()
+    chat = evalharness.ScriptedChat(('done "all done, trust me"',))
+    row = evalharness.run_osworld_env_task(
+        env,
+        {"id": "task-1", "instruction": "click the blue button"},
+        chat,
+        tmp_path / "frames",
+        max_turns=5,
+    )
+    assert env.reset_with["id"] == "task-1"
+    assert row["done_claimed"] is True and row["stopped"] == "done"
+    assert row["score"] == 0.0  # independent predicate wins over the claim
+    assert row["task_id"] == "task-1" and row["turns"] == 1
+
+
 def test_osworld_task_runs_through_brain_run(tmp_path, monkeypatch):
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
     ex, ctl = _osworld_executor(tmp_path)
