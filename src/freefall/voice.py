@@ -3,8 +3,9 @@
 One turn is one recording from the first Enter to the second. The microphone
 is open only between them (the pw-record child); nothing listens in between -
 no VAD, no wake word. STT is local Parakeet via sherpa-onnx; TTS is the
-keyless Edge neural endpoint played through pw-play, and it speaks only the
-brain's ``say``/``done`` texts - actions are never narrated.
+keyless Edge neural endpoint played through pw-play, with local Piper as a
+fallback loaded only when Edge fails - and it speaks only the brain's
+``say``/``done`` texts, never actions.
 """
 
 from __future__ import annotations
@@ -29,6 +30,8 @@ STT_MODEL_DIR = SPEECH_MODELS / "parakeet-tdt-0.6b-v2-int8"
 # Edge TTS timeouts, from the measured bench (evals/speech, 2026-12-24):
 # first-audio median 0.84 s, 13/15 <= 1.01 s, worst 8.0 s (cold connect).
 # The old stack's <=2.5 s bound fired falsely on exactly that outlier, so:
+PIPER_MODEL = SPEECH_MODELS / "piper" / "en_US-lessac-medium.onnx"
+
 EDGE_VOICE = "en-US-AriaNeural"
 EDGE_CONNECT_TIMEOUT_S = 10  # bounds a dead network; friendlier than the old 2.5 s (edge-tts wants int seconds)
 EDGE_RECEIVE_TIMEOUT_S = 20  # stall guard between streamed chunks (normally ms)
@@ -141,17 +144,64 @@ class STT:
         return stream.result.text.strip()
 
 
+class PiperFallback:
+    """Local Piper TTS (en_US-lessac-medium, already on disk): WAV -> pw-play.
+
+    The model loads lazily on the first ``speak`` - this object is only ever
+    constructed/used when the primary Edge path has already failed, so a
+    healthy Edge session never pays for it. ``speak`` returns True when audio
+    was handed to the player; any failure warns and returns False.
+    """
+
+    def __init__(self, model: Path = PIPER_MODEL, player: tuple[str, ...] = ("pw-play",)):
+        self.model = Path(model)
+        self.player = player
+        self._voice = None
+
+    def _load(self):
+        if self._voice is None:
+            from piper import PiperVoice
+
+            self._voice = PiperVoice.load(str(self.model))
+        return self._voice
+
+    def synthesize_to(self, text: str, wav_path: Path) -> None:
+        with wave.open(str(wav_path), "wb") as wf:
+            self._load().synthesize_wav(text, wf)
+
+    def speak(self, text: str) -> bool:
+        text = text.strip()
+        if not text:
+            return False
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as fh:
+            path = Path(fh.name)
+        try:
+            self.synthesize_to(text, path)
+            subprocess.run([*self.player, str(path)], check=False)
+            return True
+        except Exception as exc:  # missing model/package/player: stay silent
+            print(f"freefall voice: Piper fallback failed ({type(exc).__name__}: {exc}); answer shown as text", file=sys.stderr)
+            return False
+        finally:
+            path.unlink(missing_ok=True)
+
+
 class TTS:
     """Edge neural TTS (keyless) -> MP3 -> pw-play on the local speakers.
 
-    The single TTS path for now (user decision, 2026-12-24). On any failure
-    (offline, timeout, endpoint error) it warns on stderr and speaks nothing;
-    the text answer is already on screen. A local fallback is a later step.
+    Edge is the primary (and, when it works, only) path. On any failure
+    (offline, timeout, endpoint error, empty audio) local Piper speaks
+    instead - loaded lazily at that point, never before (audit F8: on
+    hostel Wi-Fi "speak worse, locally" beats "not at all"). If Piper also
+    fails it warns on stderr and speaks nothing; the text answer is already
+    on screen. ``fallback`` may inject a test double: a callable
+    ``text -> bool`` or an object with ``speak(text) -> bool``.
     """
 
-    def __init__(self, voice_name: str = EDGE_VOICE, player: tuple[str, ...] = ("pw-play",)):
+    def __init__(self, voice_name: str = EDGE_VOICE, player: tuple[str, ...] = ("pw-play",), fallback=None):
         self.voice_name = voice_name
         self.player = player
+        self._fallback = fallback
 
     async def _synthesize(self, text: str) -> bytes:
         import edge_tts
@@ -168,17 +218,35 @@ class TTS:
                 buf.extend(item["data"])
         return bytes(buf)
 
+    def _speak_fallback(self, text: str) -> bool:
+        fallback = self._fallback
+        if fallback is None:
+            fallback = self._fallback = PiperFallback(player=self.player)
+        try:
+            if callable(fallback) and not hasattr(fallback, "speak"):
+                return bool(fallback(text))
+            return bool(fallback.speak(text))
+        except Exception as exc:
+            print(f"freefall voice: Piper fallback failed ({type(exc).__name__}: {exc}); answer shown as text", file=sys.stderr)
+            return False
+
     def speak(self, text: str) -> None:
         text = text.strip()
         if not text:
             return
+        mp3 = b""
+        failure = None
         try:
             mp3 = asyncio.run(self._synthesize(text))
-        except Exception as exc:  # offline / timeout / endpoint error: stay silent, don't hang the turn
-            print(f"freefall voice: TTS failed ({type(exc).__name__}: {exc}); answer shown as text", file=sys.stderr)
-            return
+        except Exception as exc:  # offline / timeout / endpoint error
+            failure = f"{type(exc).__name__}: {exc}"
         if not mp3:
-            print("freefall voice: TTS returned no audio; answer shown as text", file=sys.stderr)
+            if failure:
+                print(f"freefall voice: Edge TTS failed ({failure}); trying local Piper", file=sys.stderr)
+            else:
+                print("freefall voice: Edge TTS returned no audio; trying local Piper", file=sys.stderr)
+            if not self._speak_fallback(text):
+                print("freefall voice: answer shown as text", file=sys.stderr)
             return
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as fh:
             path = Path(fh.name)

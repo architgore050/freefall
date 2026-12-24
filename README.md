@@ -30,9 +30,10 @@ cd ~/ai-stack/apps/freefall && .venv/bin/freefall voice --live
 ```
 
 STT is local Parakeet TDT 0.6B v2 int8 (sherpa-onnx, in-process) from
-`~/ai-stack/speech/models/parakeet-tdt-0.6b-v2-int8`; TTS is local Piper
-`en_US-lessac-medium` from `~/ai-stack/speech/models/piper`, played with
-`pw-play`. Both are CPU-only, no cloud calls.
+`~/ai-stack/speech/models/parakeet-tdt-0.6b-v2-int8`; TTS is the keyless
+Edge neural endpoint (played with `pw-play`), with local Piper
+`en_US-lessac-medium` from `~/ai-stack/speech/models/piper` as a fallback
+loaded lazily only when Edge fails or times out. STT/Piper are CPU-only.
 
 ## Modules
 
@@ -44,7 +45,7 @@ STT is local Parakeet TDT 0.6B v2 int8 (sherpa-onnx, in-process) from
 | `prompt.py` | system prompts for dry run and live |
 | `provider.py` | OpenAI-compatible chat completions, text or content parts (images) |
 | `dryrun.py` / `live.py` | executors: record only / real desktop + shell |
-| `voice.py` | push-to-talk loop: pw-record between two Enters, Parakeet STT, Piper TTS |
+| `voice.py` | push-to-talk loop: pw-record between two Enters, Parakeet STT, Edge TTS with lazy Piper fallback |
 | `observe.py` | full-screen PNG capture via the xdg-desktop-portal Screenshot API |
 | `desktop.py` | RemoteDesktop portal session: pointer, buttons, keysyms (0-1000 grid -> pixels) |
 | `portal.py` | shared dbus-next plumbing (Request/Response) |

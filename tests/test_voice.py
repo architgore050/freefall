@@ -1,4 +1,6 @@
 import signal
+import sys
+import types
 import wave
 from pathlib import Path
 
@@ -194,6 +196,104 @@ def test_recorder_runs_pw_record_between_start_and_stop(tmp_path: Path, monkeypa
 
 def test_recorder_stop_without_start_is_a_noop():
     assert voice.Recorder().stop() is None
+
+
+class FakeFallback:
+    def __init__(self, result=True):
+        self.calls = []
+        self.result = result
+
+    def speak(self, text):
+        self.calls.append(text)
+        return self.result
+
+
+def _tts_with_edge(monkeypatch, *, mp3=b"mp3-bytes", error=None):
+    fake = FakeFallback()
+    tts = voice.TTS(fallback=fake)
+    played = []
+
+    async def synth(text):
+        if error:
+            raise error
+        return mp3
+
+    tts._synthesize = synth
+    monkeypatch.setattr(voice.subprocess, "run", lambda cmd, **kw: played.append(cmd))
+    return tts, fake, played
+
+
+def test_edge_failure_falls_back_to_piper(monkeypatch):
+    tts, fake, played = _tts_with_edge(monkeypatch, error=RuntimeError("offline"))
+    tts.speak("hello there")
+    assert fake.calls == ["hello there"]
+    assert played == []  # Edge audio never reached the player
+
+
+def test_edge_empty_audio_falls_back_to_piper(monkeypatch):
+    tts, fake, played = _tts_with_edge(monkeypatch, mp3=b"")
+    tts.speak("hello there")
+    assert fake.calls == ["hello there"]
+
+
+def test_edge_success_never_touches_the_fallback(monkeypatch):
+    tts, fake, played = _tts_with_edge(monkeypatch)
+    tts.speak("hello there")
+    assert fake.calls == []
+    assert len(played) == 1 and played[0][0] == "pw-play"
+
+
+def test_default_fallback_is_constructed_lazily_only_on_edge_failure(monkeypatch):
+    loaded = []
+    monkeypatch.setattr(voice.PiperFallback, "_load", lambda self: loaded.append(1))
+    spoken_by = []
+
+    def fake_speak(self, text):
+        spoken_by.append(self)
+        return True
+
+    monkeypatch.setattr(voice.PiperFallback, "speak", fake_speak)
+    tts = voice.TTS()
+    assert tts._fallback is None  # nothing constructed/loaded up front
+
+    async def boom(text):
+        raise RuntimeError("timeout")
+
+    tts._synthesize = boom
+    tts.speak("hello")
+    assert len(spoken_by) == 1 and isinstance(spoken_by[0], voice.PiperFallback)
+    assert loaded == []  # speak was stubbed; the real model load stays lazy
+
+
+def test_piper_fallback_loads_lazily_and_plays_a_wav(tmp_path: Path, monkeypatch):
+    loads = []
+
+    class FakeVoiceModel:
+        def synthesize_wav(self, text, wf):
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(22050)
+            assert text == "hello piper"
+            wf.writeframes(b"\x00\x00" * 8)
+
+    fake_piper = types.ModuleType("piper")
+
+    class FakePiperVoice:
+        @staticmethod
+        def load(model):
+            loads.append(model)
+            return FakeVoiceModel()
+
+    fake_piper.PiperVoice = FakePiperVoice
+    monkeypatch.setitem(sys.modules, "piper", fake_piper)
+    played = []
+    monkeypatch.setattr(voice.subprocess, "run", lambda cmd, **kw: played.append(cmd))
+
+    fb = voice.PiperFallback(model=tmp_path / "model.onnx")
+    assert loads == []  # constructing the fallback does not load the model
+    assert fb.speak("hello piper") is True
+    assert loads == [str(tmp_path / "model.onnx")]
+    assert len(played) == 1 and played[0][1].endswith(".wav")
 
 
 FIXTURE = Path.home() / "ai-stack" / "speech" / "artifacts" / "edge_test_16k.wav"
