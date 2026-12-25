@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import os
 import sys
 import time
@@ -110,6 +111,20 @@ def _run(args: argparse.Namespace) -> int:
         return 1
 
     session.banner()
+    # HI-20: one-line session-start record in the model-io dir, written at
+    # run entry so even a first-call failure is diagnosable from artifacts.
+    session.model_log.session_start(
+        task_sha256=hashlib.sha256(args.text.encode()).hexdigest(),
+        mode="live" if args.live else "dry-run",
+        model=args.model,
+        base_url=session.base_url,
+        max_turns=args.max_turns,
+        max_wall_time_s=args.max_wall_time,
+        max_tokens=args.max_tokens,
+        thinking=args.thinking,
+        observe=args.observe,
+        trace=str(session.trace),
+    )
     try:
         result = brain.run(
             args.text,
@@ -118,7 +133,7 @@ def _run(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             trace_path=session.trace,
             capture=session.capture if (args.live or args.observe) else None,
-            initial_frame=args.live or args.observe,
+            # HI-16: initial_frame omitted (None) - default-on with capture.
             live=args.live,
             max_wall_time_s=args.max_wall_time,
         )
@@ -148,6 +163,17 @@ def _voice(args: argparse.Namespace) -> int:
         return 1
 
     session.banner()
+    session.model_log.session_start(
+        mode="voice",
+        model=args.model,
+        base_url=session.base_url,
+        max_turns=args.max_turns,
+        max_wall_time_s=args.max_wall_time,
+        max_tokens=args.max_tokens,
+        thinking=args.thinking,
+        observe=args.observe,
+        trace=str(session.trace),
+    )
     try:
         return voice.voice_loop(
             ask=input,
@@ -157,7 +183,7 @@ def _voice(args: argparse.Namespace) -> int:
             chat=session.chat,
             execute=session.execute,
             capture=session.capture if (args.live or args.observe) else None,
-            initial_frame=args.live or args.observe,
+            # HI-16: initial_frame omitted - default-on with capture.
             live=args.live,
             max_turns=args.max_turns,
             trace_path=session.trace,
@@ -199,8 +225,18 @@ def _evalharness(args: argparse.Namespace) -> int:
                 thinking=args.thinking,
             )
 
+        model_log.session_start(
+            mode="evalharness-live",
+            model=args.model,
+            base_url=base_url,
+            max_turns=args.max_turns,
+            max_tokens=args.max_tokens,
+            thinking=args.thinking,
+            ablations=[a.name for a in ablations],
+        )
+
         def capture_factory(task, ablation):
-            if not ablation.initial_frame:
+            if not ablation.needs_capture:
                 return None
             counter = {"n": 0}
 
@@ -230,7 +266,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             thinking=args.thinking,
             capture_factory=lambda task, ab: evalharness.fake_capture(tmp / f"{task.id}.png")
-            if ab.initial_frame
+            if ab.needs_capture
             else None,
         )
 

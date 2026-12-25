@@ -43,6 +43,8 @@ def test_budget_exhausted(tmp_path: Path):
     result = brain.run("loop", scripted(["press return", "press up", "press down"]), execute, max_turns=3, trace_path=tmp_path / "t.jsonl")
     assert not result.done and result.stopped == "budget"
     assert len(result.turns) == 3
+    # HI-20: budget exhaustion carries a harness-fixed summary (user-visible).
+    assert result.summary == "turn budget 3 exhausted without done"
 
 
 def test_no_progress_stops_after_3_identical_command_turns(tmp_path: Path):
@@ -66,6 +68,7 @@ def test_no_progress_stops_after_3_unchanged_frames(tmp_path: Path, monkeypatch)
     result = brain.run(
         "loop", lambda m: next(replies), lambda cmd: "executed",
         max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+        initial_frame=False,  # HI-16: explicit ablation - baseline from turn 1
     )
     assert not result.done and result.stopped == "no_progress"
     assert "unchanged screen" in result.summary
@@ -159,6 +162,7 @@ def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Pat
         max_turns=5,
         trace_path=tmp_path / "t.jsonl",
         capture=capture,
+        initial_frame=False,  # HI-16: this test counts per-action frames only
     )
     assert result.done
     assert len(pngs) == 2
@@ -186,7 +190,8 @@ def test_settle_wait_before_each_post_action_frame(tmp_path: Path, monkeypatch):
         return png
 
     replies = iter(["click 1 2\npress return", 'done "ok"'])
-    brain.run("t", lambda m: next(replies), lambda cmd: "executed", max_turns=3, capture=capture)
+    brain.run("t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
+              capture=capture, initial_frame=False)
     assert events == [("sleep", 0.5), ("capture", None)] * 2
 
 
@@ -202,7 +207,8 @@ def test_no_settle_for_failed_or_done_commands(tmp_path: Path, monkeypatch):
     slept = []
     monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
     replies = iter(['click a b\ndone "nothing"'])
-    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=lambda: tmp_path / "f.png")
+    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2,
+              capture=lambda: tmp_path / "f.png", initial_frame=False)
     assert slept == []
 
 
@@ -215,7 +221,8 @@ def test_done_and_errors_are_not_followed_by_a_capture(tmp_path: Path):
 
     replies = iter(["click a b\ndone \"nothing\""])
 
-    result = brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=capture)
+    result = brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2,
+                       capture=capture, initial_frame=False)
     assert result.done
     assert pngs == []  # click a b has a parse error; done ends the run
 
@@ -234,3 +241,98 @@ def test_observe_sends_one_initial_frame_with_the_task(tmp_path: Path):
     assert content[0]["text"] == "Task: describe the screen"
     assert content[1]["text"] == "This is what the screen looks like right now."
     assert content[2]["type"] == "image_url"
+
+
+def _trace_entries(tmp_path: Path) -> list[dict]:
+    import json
+
+    return [json.loads(line) for line in (tmp_path / "t.jsonl").read_text().splitlines()]
+
+
+def test_header_and_terminal_trace_entries(tmp_path: Path):
+    seen, execute = recorder()
+    result = brain.run("compute 2+2", scripted(['done "ok"']), execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    assert result.done
+    entries = _trace_entries(tmp_path)
+    header, terminal = entries[0], entries[-1]
+    assert header["kind"] == "header" and header["task"] == "compute 2+2"
+    assert len(header["task_sha256"]) == 64 and len(header["prompt_sha256"]) == 64
+    assert header["max_turns"] == 5 and header["mode"] == "dry-run"
+    assert terminal["kind"] == "terminal" and terminal["stopped"] == "done"
+    assert terminal["turns"] == 1 and terminal["error"] is None
+
+
+def test_error_stop_kind_in_terminal_entry(tmp_path: Path):
+    import pytest
+
+    def boom(messages):
+        raise RuntimeError("provider down")
+
+    with pytest.raises(RuntimeError):
+        brain.run("x", boom, lambda cmd: "ok", max_turns=3, trace_path=tmp_path / "t.jsonl")
+    terminal = _trace_entries(tmp_path)[-1]
+    assert terminal["kind"] == "terminal" and terminal["stopped"] == "error"
+    assert terminal["error"] == "RuntimeError: provider down"
+
+
+def test_initial_frame_defaults_on_with_capture_and_false_is_legal_ablation(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return 'done "seen"'
+
+    png = tmp_path / "init.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+    # None sentinel + capture => default-on.
+    brain.run("describe", chat, lambda cmd: "ok", max_turns=2, capture=lambda: png)
+    assert seen[0][1]["content"][2]["type"] == "image_url"
+    # Explicit False with capture: legal ablation, no initial image.
+    seen.clear()
+    brain.run("describe", chat, lambda cmd: "ok", max_turns=2, capture=lambda: png, initial_frame=False)
+    assert seen[0][1]["content"] == "Task: describe"
+
+
+def test_per_action_frames_false_decouples_from_initial(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    captures = []
+
+    def capture():
+        png = tmp_path / f"f{len(captures)}.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        captures.append(png)
+        return png
+
+    seen, execute = recorder()
+    replies = iter(["click 1 2", 'done "ok"'])
+    result = brain.run(
+        "t", lambda m: next(replies), execute, max_turns=3,
+        capture=capture, initial_frame=True, per_action_frames=False,
+    )
+    assert result.done
+    assert len(captures) == 1  # initial only; the click got no follow-up frame
+    assert [c.verb for c in seen] == ["click", "done"]
+
+
+def test_blind_first_click_guard_is_live_only(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    png = tmp_path / "f.png"
+    png.write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    def run_case(live: bool):
+        executed = []
+        replies = iter(["click 10 20", 'done "ok"'])
+        result = brain.run(
+            "t", lambda m: next(replies),
+            lambda cmd: executed.append(cmd.verb) or "ran",
+            max_turns=3, capture=lambda: png, initial_frame=False, live=live,
+        )
+        return result, executed
+
+    # Live: first click refused (frame sent back), then done executes.
+    result, executed = run_case(live=True)
+    assert result.done and executed == ["done"]
+    assert "blind first click refused" in result.turns[0].observations[0]
+    # DryRun: exempt - the click executes (eval tasks keep their semantics).
+    result, executed = run_case(live=False)
+    assert result.done and executed == ["click", "done"]

@@ -292,3 +292,23 @@ def test_osworld_task_runs_through_brain_run(tmp_path, monkeypatch):
         if part.get("type") == "image_url"
     ]
     assert sent_images
+
+
+def test_initial_frame_ablation_is_decoupled_from_per_action_frames(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    task = next(t for t in evalharness.TASKS if t.id == "click-target")
+    captures = []
+
+    def capture():
+        captures.append(1)
+        return evalharness.fake_capture(tmp_path / "f.png")()
+
+    row = evalharness.run_task(
+        task,
+        evalharness.mock_chat_factory(task),
+        ablation=evalharness.Ablation("initial-frame", initial_frame=True),
+        capture=capture,
+    )
+    assert row["initial_frame"] is True and row["per_action_frames"] is False  # HI-16 row fields
+    assert row["image_sent"] and row["verb_match"]
+    assert captures == [1]  # one initial frame; no per-action frames (decoupled)
