@@ -74,6 +74,9 @@ def run(
     or with ``stopped="no_progress"`` after ``no_progress_limit`` consecutive
     identical command turns or turns whose captured frame is unchanged from
     the previous turn (0 disables). Both stops are recorded in the trace.
+    A turn containing an ok ``wait`` resets both streaks instead (HI-01,
+    Audit A): waiting during a legit load produces unchanged frames by
+    design, and repeated ``wait`` lines must not trip the breaker.
     """
     if max_wall_time_s is not None and max_wall_time_s < 0:
         raise ValueError(f"max_wall_time_s must be >= 0, got {max_wall_time_s}")
@@ -177,30 +180,39 @@ def run(
                 results.append((obs, png))
 
             if no_progress_limit:
-                cmd_key = tuple(c.line for c in commands if c.ok)
-                if cmd_key and cmd_key == prev_cmd_key:
-                    same_cmd_streak += 1
-                else:
-                    same_cmd_streak = 1 if cmd_key else 0
-                prev_cmd_key = cmd_key
                 last_png = next((png for _, png in reversed(results) if png is not None), None)
-                if last_png is not None:
-                    digest = frame_hash(last_png)
-                    if prev_frame_hash is not None and digest == prev_frame_hash:
-                        same_frame_streak += 1
+                if any(c.ok and c.verb == "wait" for c in commands):
+                    # HI-01: waits reset, not feed, both streaks; the fresh
+                    # frame (if any) becomes the new unchanged-frame baseline.
+                    same_cmd_streak = 0
+                    same_frame_streak = 0
+                    prev_cmd_key = None
+                    if last_png is not None:
+                        prev_frame_hash = frame_hash(last_png)
+                else:
+                    cmd_key = tuple(c.line for c in commands if c.ok)
+                    if cmd_key and cmd_key == prev_cmd_key:
+                        same_cmd_streak += 1
                     else:
-                        same_frame_streak = 0
-                    prev_frame_hash = digest
-                reason = None
-                if same_cmd_streak >= no_progress_limit:
-                    reason = f"{same_cmd_streak} consecutive identical command turns"
-                elif same_frame_streak >= no_progress_limit:
-                    reason = f"{same_frame_streak} consecutive turns with an unchanged screen"
-                if reason:
-                    result.stopped = "no_progress"
-                    result.summary = f"no progress: {reason}"
-                    record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
-                    return result
+                        same_cmd_streak = 1 if cmd_key else 0
+                    prev_cmd_key = cmd_key
+                    if last_png is not None:
+                        digest = frame_hash(last_png)
+                        if prev_frame_hash is not None and digest == prev_frame_hash:
+                            same_frame_streak += 1
+                        else:
+                            same_frame_streak = 0
+                        prev_frame_hash = digest
+                    reason = None
+                    if same_cmd_streak >= no_progress_limit:
+                        reason = f"{same_cmd_streak} consecutive identical command turns"
+                    elif same_frame_streak >= no_progress_limit:
+                        reason = f"{same_frame_streak} consecutive turns with an unchanged screen"
+                    if reason:
+                        result.stopped = "no_progress"
+                        result.summary = f"no progress: {reason}"
+                        record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
+                        return result
 
             messages.append({"role": "assistant", "content": reply})
             if capture is None:

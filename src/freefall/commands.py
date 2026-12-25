@@ -5,6 +5,7 @@ The model answers with plain command lines, one per line, Holo4 hai-style:
     open calculator
     type "2+2"
     press return
+    wait 5
     done "the calculator shows 4"
 
 Unknown verbs or malformed arguments become a Command with ``error`` set -
@@ -13,15 +14,22 @@ they are recorded, never executed.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 
-VERBS = ("click", "type", "press", "open", "say", "done")
+VERBS = ("click", "type", "press", "open", "wait", "say", "done")
+
+# HI-01 bounds (assumed MD-1, Audit B sensible default; logged in SETUP_LOG):
+# bare ``wait`` defaults to 5 s, one call may wait at most 30 s. Over-long
+# waits are a parser error, never silently clamped or executed unbounded.
+WAIT_DEFAULT_S = 5
+WAIT_MAX_S = 30
 
 # Named toolsets: the parser (and only the parser) enforces them - a known
 # verb outside the set comes back as an errored Command, like an unknown verb.
 TOOLSETS = {
     "full": VERBS,
-    "restricted": ("open", "type", "press", "say", "done"),  # no click
+    "restricted": ("open", "type", "press", "wait", "say", "done"),  # no click
 }
 
 
@@ -64,6 +72,25 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
         except ValueError:
             return Command(verb=verb, line=line, error="click coordinates must be integers")
         return Command(verb=verb, line=line, args={"x": x, "y": y})
+    if verb == "wait":
+        parts = _rest(line, verb).split()
+        if not parts:
+            return Command(verb=verb, line=line, args={"seconds": WAIT_DEFAULT_S})
+        if len(parts) > 1:
+            return Command(verb=verb, line=line, error="wait needs: wait [SECONDS]")
+        try:
+            seconds = float(parts[0])
+        except ValueError:
+            return Command(verb=verb, line=line, error="wait seconds must be a number")
+        if not math.isfinite(seconds) or seconds <= 0:
+            return Command(verb=verb, line=line, error="wait seconds must be > 0")
+        if seconds > WAIT_MAX_S:
+            return Command(
+                verb=verb, line=line, error=f"wait max {WAIT_MAX_S}s per call (got {parts[0]})"
+            )
+        if seconds.is_integer():
+            seconds = int(seconds)
+        return Command(verb=verb, line=line, args={"seconds": seconds})
     arg = _rest(line, verb)
     if not arg:
         return Command(verb=verb, line=line, error=f"{verb} needs an argument")

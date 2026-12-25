@@ -12,6 +12,7 @@ Commands:
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
+  wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
 
@@ -35,6 +36,7 @@ Commands:
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
+  wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
 
@@ -50,7 +52,7 @@ keys in whatever window is focused.
 
 SYSTEM_MINIMAL = """\
 You are Freefall, a Linux desktop agent. Reply with command lines only.
-Commands: click X Y, type "text", press KEY, open APP, say TEXT, done SUMMARY.
+Commands: click X Y, type "text", press KEY, open APP, wait [SECONDS], say TEXT, done SUMMARY.
 """
 
 

@@ -128,6 +128,45 @@ def test_observation_appended_to_history():
     assert "press return recorded" in messages_seen[1][-1]
 
 
+def test_wait_turns_reset_the_identical_command_streak(tmp_path: Path):
+    # Repeated literal `wait` lines would trip no_progress without the reset.
+    seen, execute = recorder()
+    replies = ["press return", "press return", "wait 5", "wait 5", "wait 5", "wait 5", 'done "loaded"']
+    result = brain.run("load then finish", scripted(replies), execute, max_turns=10, trace_path=tmp_path / "t.jsonl")
+    assert result.done and result.stopped == "done"
+    assert [c.verb for c in seen] == ["press", "press", "wait", "wait", "wait", "wait", "done"]
+
+
+def test_wait_turns_reset_the_unchanged_frame_streak(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+
+    def capture():
+        png = tmp_path / "same.png"
+        png.write_bytes(b"\x89PNG same frame")
+        return png
+
+    replies = iter(
+        ["click 1 1", "click 2 2", "wait 5", "wait 5", "wait 5", "click 3 3", "click 4 4", 'done "ok"']
+    )
+    result = brain.run(
+        "loop", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+    )
+    assert result.done and result.stopped == "done"  # not no_progress
+
+
+def test_dryrun_wait_records_without_sleeping(tmp_path: Path):
+    import time as _time
+
+    executor = DryRun(tmp_path / "trace.jsonl")
+    t0 = _time.monotonic()
+    obs = executor.run(Command(verb="wait", line="wait 30", args={"seconds": 30}))
+    assert _time.monotonic() - t0 < 2  # a real sleep would take 30 s
+    assert "not slept" in obs
+    entry = (tmp_path / "trace.jsonl").read_text()
+    assert '"verb": "wait"' in entry and '"seconds": 30' in entry and '"executed": false' in entry
+
+
 def test_dryrun_executor_records_and_never_executes(tmp_path: Path):
     executor = DryRun(tmp_path / "trace.jsonl")
     obs = executor.run(Command(verb="click", line="click 1 2", args={"x": 1, "y": 2}))

@@ -1,4 +1,4 @@
-from freefall.commands import parse
+from freefall.commands import TOOLSETS, VERBS, WAIT_DEFAULT_S, WAIT_MAX_S, parse
 
 
 def test_click():
@@ -34,6 +34,31 @@ def test_press():
 def test_open():
     (cmd,) = parse("open calculator")
     assert cmd.ok and cmd.args == {"text": "calculator"}
+
+
+def test_wait_default_and_explicit():
+    (cmd,) = parse("wait")
+    assert cmd.ok and cmd.verb == "wait" and cmd.args == {"seconds": WAIT_DEFAULT_S}
+    (cmd,) = parse("wait 10")
+    assert cmd.ok and cmd.args == {"seconds": 10}
+    (cmd,) = parse("wait 2.5")
+    assert cmd.ok and cmd.args == {"seconds": 2.5}
+    (cmd,) = parse(f"wait {WAIT_MAX_S}")
+    assert cmd.ok and cmd.args == {"seconds": WAIT_MAX_S}
+
+
+def test_wait_out_of_bounds_is_an_error_not_a_clamp():
+    for line in ("wait 0", "wait -1", "wait abc", "wait 1 2", "wait nan", "wait inf"):
+        (cmd,) = parse(line)
+        assert cmd.error and cmd.verb == "wait", line
+    (cmd,) = parse(f"wait {WAIT_MAX_S + 1}")
+    assert cmd.error and str(WAIT_MAX_S) in cmd.error
+
+
+def test_wait_is_in_both_toolsets():
+    assert "wait" in VERBS
+    assert "wait" in TOOLSETS["full"] and "wait" in TOOLSETS["restricted"]
+    assert parse("wait 3", TOOLSETS["restricted"])[0].ok
 
 
 def test_say():

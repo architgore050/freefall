@@ -37,6 +37,18 @@ def test_type_and_press_pass_through():
     assert desk.calls == [("type", "2+2"), ("key", "return")]
 
 
+def test_wait_sleeps_the_requested_seconds_and_touches_nothing(monkeypatch):
+    slept = []
+    monkeypatch.setattr(live.time, "sleep", lambda s: slept.append(s))
+    desk = FakeDesktop()
+    obs = live.Live(desk, (2560, 1600)).run(
+        Command(verb="wait", line="wait 7", args={"seconds": 7})
+    )
+    assert slept == [7]  # fake sleep: the test itself never waits
+    assert desk.calls == []
+    assert obs == "waited 7s"
+
+
 def test_errored_command_is_not_executed():
     desk = FakeDesktop()
     obs = live.Live(desk, (2560, 1600)).run(Command(verb="click", line="click a b", error="bad"))
