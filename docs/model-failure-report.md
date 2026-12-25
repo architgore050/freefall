@@ -2,6 +2,17 @@
 
 Date: 2026-12-25. Author: overnight reporting workstream (COMPILER-MODEL). The user was asleep; no questions were asked.
 
+> **ERRATA (2026-12-25, LOOP-R2 M2) — superseded headlines in this report.** Sections
+> below still headline lenient/thinking-off numbers (A ScreenSpot 96.4% "11 misses",
+> F-off 69.6%, icon/text splits from the lenient point set). Corrected strict figures
+> (same saved raws; thinking-on strict: D 87.3% (267/306), A 86.9% (266/306), F 68.0%
+> (208/306), B 45.4% (139/306), E 16.7% (51/306); thinking-off strict: A 85.3%
+> (261/306, 37 parse errors, 8 misses), B 24.5% (75/306), D 72.2% (221/306), F 45.1%
+> (138/306); A icon 93.7%→82.5% strict, text 98.3%→87.2% strict). Latency thinking-on
+> A: decode p50 45.3 tok/s, growth TTFT 7.3–9.6 s (thinking-off 121.2 tok/s superseded
+> as headline). Canonical: `docs/EVAL-RESULTS.md` §§2–3 + `docs/report-inputs/fix-measure-runs.md`.
+> Historical numbers below are left in place unedited, per errata.
+
 **Scope.** This report is about the *models and the speech layer*, not the agent harness (the harness has its own report, `docs/harness-failure-report.md`). It covers five local model profiles on one laptop (MSI Vector 16 HX AI, RTX 5080 Max-Q 16 GB):
 
 - **A** — Holo4-27B IQ3_S (llama.cpp, MTP speculation)

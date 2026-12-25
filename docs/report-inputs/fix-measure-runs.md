@@ -25,14 +25,20 @@ Remaining trunc = 40 items in 5 files; headlines exclude them with counts
 mmvp-E-on 80.7% (226/280, 20), truthfulqa-D-on 76.4% (226/296, 4),
 truthfulqa-E-on 81.5% (243/298, 2), truthfulqa-B-on 82.9% (248/299, 1)).
 The E/B trunc items are non-terminating reasoning loops (identical sets at
-16384 and 24576). D's recovered items finishing at 909–7951 tokens (below the
-old cap) show serve-numerics sensitivity of loop exits, not budget effects.
+16384 and 24576). D's recovered items: tqa-0 finished at **18668** tokens
+(correct) and tqa-116 at **17397** (both genuinely budget-enabled); three
+others finished below the old cap (tqa-225 909, tqa-185 3422, tqa-113 7951),
+which proves serve-vintage loop-exit flips exist for boundary traces
+(LOOP-R2 m6 correction of the original "909–7951" range sentence — the splice
+assumes those flips away for D's 291 finished items; bounded, unproven for D
+specifically, proven for E's two whole-file reruns).
 
 **Deviation (documented, measurement-equivalent):** `truthfulqa-E-on` and
 `truthfulqa-D-on` were not regenerated whole-file. Their 298/291 finished
 items carry the @16384 greedy results; only the trunc items (2 / 9) reran at
 24576 and merged. Justification measured on the two whole-file E reruns:
-0 pred diffs and 0 token-count diffs on 587 previously-finished items, trunc
+0 pred diffs and 0 token-count diffs on 567 previously-finished items
+(pope 287 + mmvp 280; LOOP-R2 m6 correction of the original "587"), trunc
 sets identical. Each merged file's `*.meta.json` carries `merged_note` +
 `max_tokens` 24576; finished-item `wall_s` values are from the @16384 runs
 (D-TQA mean wall in summary therefore mixes vintages; p50 unchanged).
@@ -46,8 +52,16 @@ show this can flip loop exits — flagged, not hidden.
 Items: `evals/items/niah90.jsonl` (90 = lengths 4K/16K/30K A-token targets ×
 depths 10/50/90% × 10 reps/cell), generator `evals/gen_niah90.py` (same
 binary-search-on-corpus approach as `prepare.py`; 10 distinct sandwich
-needles/cities, distinct haystack slices; runner scoring unchanged —
-contains "sandwich"). On-mode `max_tokens` 16384 (off 1024).
+needles/cities, distinct haystack slices; runner scoring at the time was
+contains-"sandwich" only — LOOP-R2 m3: runner now requires place+sandwich).
+On-mode `max_tokens` 16384 (off 1024). **LOOP-R2 M1 correction:** claimed
+depths in this section's item set were false (forward `"\n\n"` snap on a
+hard-wrapped corpus; max drift 0.70, mean 0.11, 45/90 items drift >0.03).
+Items were regenerated with exact-position insertion + `actual_depth_chars`/
+`actual_depth_tokens` stored, old items/results preserved under
+`items/superseded-depthbug/` + `results/superseded-niah90-depthbug/`, and all
+ten NIAH90 files rerun (see `loop-R2-fixes.md`); per-depth readings from the
+original run are invalid — overall pass rates were valid at actual positions.
 
 **Pace cut applied and labelled:** estimated full-90 for B/D/E pushed total
 past the 6 h threshold, so B/D/E ran the 45-item core (`niah90-45.jsonl`,
@@ -55,7 +69,7 @@ reps 0–4, 5/cell). A/F ran full n=90. n is printed in every row/table.
 
 | Profile | mode | n | correct | trunc | strict place-name rescore |
 |---|---|---|---|---|---|
-| A | off | 90 | 89 (98.9%) | 0 | 90/90 (miss omitted "sandwich") |
+| A | off | 90 | 89 (98.9%) | 0 | 89/90 under both-required place+sandwich (LOOP-R2 m3 correction: the original "90/90" was the place-only rule); place-only = 90/90 |
 | A | xhigh | 90 | 85 (94.4%) | 0 | 85/90 (4 empty-content, 1 wrong; 26/30 @4K, 29/30 @16K, 30/30 @30K) |
 | B | off / on | 45 / 45 | 45 / 45 | 0 / 0 | 45/45 both |
 | D | off / on | 45 / 45 | 45 / 45 | 0 / 0 | 45/45 both |
@@ -94,8 +108,12 @@ Saved: `engines/results/A-eval-fix20261225/` (F in `F/` subdir).
 
 Request errors 0 in all runs. Independent strict rescore cross-check
 (`rescore_strict.py` in results dir) matches bench strict hits exactly on all
-six files; its replicated lenient patterns drift slightly from bench's updated
-lenient rescuer (bench `accuracy_lenient` is authoritative).
+six files; its replicated lenient patterns drift from bench's updated lenient
+rescuer (LOOP-R2 m4 correction of "drift slightly": up to 33 items on new
+runs — B-on lenient hits bench 284 vs rescore 251 — and 43 on old B files:
+bench-new 291 vs rescore 248 vs stored-era 250; bench `accuracy_lenient` is
+the only authoritative lenient and the rescore script's lenient is now
+annotated non-authoritative in-file).
 
 **Answer: F does not beat everyone on ScreenSpot at thinking-on.** Strict:
 D 87.3 > A 86.9 > F 68.0 > B 45.4 > E 16.7 (F trails D by 19.3 pts, A by

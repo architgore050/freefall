@@ -5,16 +5,16 @@ Stdlib only. Reads ~/projects/ai-stack/evals/results/summary.json (read-only) an
 rewrites the section between the HTML GENERATED markers in EVAL-RESULTS.md.
 Per-run max_tokens is read from the sibling *.meta.json when present.
 
-Headline policy (FIX-CODE, 2026-12-25):
+Headline policy (FIX-CODE, 2026-12-25; LOOP-R2 M6 ranking fix):
 - Headline score per benchmark x profile is the row for the profile's
   TEMPLATE-DEFAULT thinking mode (A: ``xhigh``; B/D/E/F: ``on`` - both send
   reasoning_effort xhigh explicitly; see EVAL-RESULTS section 4 labeling).
   Thinking-off is shown alongside as the secondary column.
-- The headline accuracy is accuracy ON COMPLETED items
-  (``acc_excl_trunc``) with the truncation count explicit, e.g.
-  ``83.0% (280/300 completed, 20 trunc)`` - never a bare completed-only
-  percentage that silently drops truncations from the denominator.
-  Raw accuracy (truncated = wrong) is kept in the detail table.
+- The headline cell leads with RAW accuracy (truncated = wrong), then
+  accuracy ON COMPLETED items (``acc_excl_trunc``) with the truncation count
+  explicit, e.g. ``91.3% raw · 95.5% completed (274/287, 13 trunc)`` - the
+  completed-only % never leads, since it reverses rankings for truncating
+  cells (LOOP-R2 M6).
 - Tiny samples (n < 30) are labelled ``SMOKE`` in the cell, never a bare %.
 
 Usage:
@@ -24,6 +24,7 @@ Usage:
 """
 import argparse
 import json
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -63,7 +64,9 @@ def meta_max_tokens(row, summary=SUMMARY):
 
 
 def _completed(row):
-    return row["n"] - (row.get("trunc") or 0)
+    # LOOP-R2 m7: score.py's n now counts all file rows (errors included as
+    # wrong); completed excludes truncations and errors when present.
+    return row["n"] - (row.get("trunc") or 0) - (row.get("errors") or 0)
 
 
 def _correct(row):
@@ -77,17 +80,19 @@ def _correct(row):
 
 
 def fmt_completed(row):
-    """Headline-style cell: acc on completed items, trunc count explicit."""
+    """Headline-style cell (LOOP-R2 M6): raw acc first, then completed acc
+    with trunc count explicit, e.g. ``91.3% raw · 95.5% completed (274/287, 13 trunc)``."""
     if row is None or row.get("acc_excl_trunc") is None:
         return "—"
     completed = _completed(row)
     trunc = row.get("trunc") or 0
     correct = _correct(row)
     smoke = "SMOKE " if row["n"] < SMOKE_MAX_N else ""
-    acc = f"{row['acc_excl_trunc'] * 100:.1f}%"
+    acc_c = f"{row['acc_excl_trunc'] * 100:.1f}%"
+    acc_raw = f"{row['acc'] * 100:.1f}%" if row.get("acc") is not None else "—"
     if trunc:
-        return f"{smoke}{acc} ({correct}/{completed} completed, {trunc} trunc)"
-    return f"{smoke}{acc} ({correct}/{completed} completed)"
+        return f"{smoke}{acc_raw} raw · {acc_c} completed ({correct}/{completed}, {trunc} trunc)"
+    return f"{smoke}{acc_raw} raw · {acc_c} completed ({correct}/{completed})"
 
 
 def fmt_raw(row):
@@ -96,6 +101,26 @@ def fmt_raw(row):
         return "—"
     smoke = "SMOKE " if row["n"] < SMOKE_MAX_N else ""
     return f"{smoke}{row['acc'] * 100:.1f}%"
+
+
+def niah90_rep5_rows(summary=SUMMARY):
+    """LOOP-R2 m2: same-item rep<5 subset for A/F NIAH90 (B/D/E ran reps 0-4
+    only, so full-90 A/F %s are not same-item comparisons). Computed from the
+    saved result raws (rep parsed from the item id); returns [] if absent."""
+    import re as _re
+    results = Path(summary).parent
+    out = []
+    for fname in ("niah90-A-off", "niah90-A-xhigh", "niah90-F-off", "niah90-F-on"):
+        p = results / f"{fname}.jsonl"
+        if not p.exists():
+            continue
+        recs = [json.loads(l) for l in p.open()]
+        sub = [r for r in recs if "error" not in r
+               and (m := _re.search(r"-r(\d+)$", r.get("id", ""))) and int(m.group(1)) < 5]
+        if sub:
+            correct = sum(1 for r in sub if r.get("correct"))
+            out.append((fname, correct, len(sub)))
+    return out
 
 
 def _sort_key(r):
@@ -113,11 +138,13 @@ def build_block(rows, summary=SUMMARY):
         "`docs/gen_eval_tables.py` — do not hand-edit between the markers.",
         "",
         "**Headline policy:** per benchmark × profile, the headline is the "
-        "template-default thinking mode (A: `xhigh`; B/D/E/F: `on`) scored on "
-        "completed items (`acc_excl_trunc`), with the truncation count explicit "
-        "in the cell — truncations are never silently dropped from the "
-        "denominator. Thinking-off is the secondary column. Raw accuracy "
-        "(truncated/unparseable = wrong) is in the detail table below. "
+        "served-template-default thinking mode (A: `xhigh`; B/D/E/F: `on`; "
+        "LOOP-R2 m10: this is the served template's default effort, distinct "
+        "from profile defaults in §1 and the harness default `off`) and leads "
+        "with raw accuracy, then accuracy on completed items "
+        "(`acc_excl_trunc`) with the truncation count explicit in the cell "
+        "(LOOP-R2 M6: completed-only % never leads — it reverses rankings for "
+        "truncating cells). Thinking-off is the secondary column. "
         "Cells with n<30 are labelled SMOKE, never a bare %. "
         "`max_tokens` comes from the per-run `*.meta.json` beside the summary "
         "when present.",
@@ -162,6 +189,16 @@ def build_block(rows, summary=SUMMARY):
             f"| {mt if mt is not None else '—'} "
             f"| {r['mean_tokens']:.2f} | {r['p50_wall_s']:.2f} |"
         )
+    # LOOP-R2 m2: same-item rep<5 subset for A/F (B/D/E ran reps 0-4 only).
+    subset = niah90_rep5_rows(summary)
+    if subset:
+        lines += ["", "### NIAH90 rep<5 subset (same items as B/D/E n=45 core)", ""]
+        for fname, correct, n_sub in subset:
+            lines.append(f"- `{fname}` rep<5: {correct}/{n_sub} ({correct / n_sub * 100:.1f}%)")
+        lines.append("Full-90 A/F rows above include five extra needles (reps 5–9) "
+                     "and are not same-item comparisons against B/D/E. The 90 items "
+                     "are 30 distinct haystack slices × 3 depths (triplets share "
+                     "prefixes), so effective independent n ≈ 30 haystacks × 10 needles.")
     lines += ["", f"Rows: {len(rows)}. "
               + (f"Raised-budget runs (above the 1024/256 baseline): {', '.join(raised)}." if raised
                  else "No raised-budget runs present in summary.json yet.")]

@@ -2,6 +2,14 @@
 
 Date: 2026-12-25 (COMPILER-HARNESS, final report compiler; updated same day after the gated live harness evals ran — §8). Author: overnight workstream; the user was asleep, no questions asked, nothing in `~/projects/ai-stack/apps/freefall` code was changed by this report workstream (a parallel fix-lane fixed several audit findings during the night — see Executive summary fix-lane note).
 
+> **ERRATA (2026-12-25, LOOP-R2 M2) — superseded headlines in this report.** This
+> report repeats "96.4% (n=306)" and "1 in 27 clicks" from the lenient/thinking-off
+> point set. Corrected strict figures (same saved raws; thinking-on strict: D 87.3%,
+> A 86.9%, F 68.0%, B 45.4%, E 16.7%; A thinking-off strict 85.3% (261/306, 37 parse
+> errors, 8 misses)). Latency thinking-on A: decode p50 45.3 tok/s, growth TTFT
+> 7.3–9.6 s. Canonical: `docs/EVAL-RESULTS.md` §§2–3 + `docs/report-inputs/fix-measure-runs.md`.
+> Historical numbers below are left in place unedited, per errata.
+
 Subject: the **harness** in `apps/freefall` (prompt → model → command parser → agent loop → executor → speech loop), not the raw model. Raw-model scores (ScreenSpot, POPE/MMVP/TruthfulQA/NIAH, speech bench) live in `docs/EVAL-RESULTS.md` and the sibling analyst memos; this report is about failures that happen *because of how the harness and model interact* in real logged runs, and what the harness's own limits (budgets, timeouts, consent, single-path TTS) do to a single user on one laptop.
 
 **How to read the numbers.** Every number below is cited to its input memo; nothing is invented here.
