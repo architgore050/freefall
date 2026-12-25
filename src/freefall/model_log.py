@@ -29,19 +29,49 @@ def _now() -> datetime:
 
 
 class ModelLog:
-    """One run's ``requests.jsonl`` plus the image assets it references."""
+    """One run's ``requests.jsonl`` plus the image assets it references.
+
+    HI-20: the run directory is created lazily (first write or explicit
+    ``session_start``), never at construction - an untouched run leaves no
+    empty directory behind to puzzle over.
+    """
 
     def __init__(self, root: Path | None = None, run_id: str | None = None):
         if root is None:
             root = Path(os.environ.get("FREEFALL_MODEL_LOG_DIR", DEFAULT_ROOT))
         self.run_id = run_id or time.strftime("%Y%m%dT%H%M%S")
         self.dir = Path(root) / self.run_id
-        self.dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(self.dir, 0o700)
         self.path = self.dir / "requests.jsonl"
+        self.session_path = self.dir / "session.jsonl"
         self._assets: dict[str, str] = {}
         self._counts: dict[str, int] = {}
         self._captures: dict[str, datetime] = {}
+        self._session_started = False
+
+    def _ensure_dir(self) -> None:
+        self.dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.dir, 0o700)
+
+    def session_start(self, **info) -> None:
+        """Write the one-line session-start record (HI-20), once per instance.
+
+        Goes to ``session.jsonl`` so ``requests.jsonl`` keeps its exact
+        per-call shape. Callers pass traceability fields (task hash, mode,
+        model, budgets, thinking); values are stored verbatim.
+        """
+        if self._session_started:
+            return
+        self._session_started = True
+        self._ensure_dir()
+        entry = {
+            "kind": "session_start",
+            "ts": _now().isoformat(timespec="seconds"),
+            "run_id": self.run_id,
+            **info,
+        }
+        with self.session_path.open("a") as fh:
+            os.chmod(self.session_path, 0o600)
+            fh.write(json.dumps(entry) + "\n")
 
     def note_capture(self, png: Path, at: datetime | None = None) -> None:
         """Record when an image was received from the capture call.
@@ -61,6 +91,7 @@ class ModelLog:
         """Save one image data URL once; return its file path."""
         if url in self._assets:
             return self._assets[url]
+        self._ensure_dir()
         stamp = self._capture_time(url).strftime("%Y%m%dT%H%M%S")
         n = self._counts.get(stamp, 0) + 1
         self._counts[stamp] = n
@@ -96,6 +127,7 @@ class ModelLog:
             "request": {**request, "messages": messages},
             "response": response,
         }
+        self._ensure_dir()
         with self.path.open("a") as fh:
             os.chmod(self.path, 0o600)
             fh.write(json.dumps(entry) + "\n")

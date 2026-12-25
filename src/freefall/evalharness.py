@@ -149,7 +149,15 @@ class Ablation:
     name: str
     prompt_variant: str = "full"
     toolset: str = "full"
+    # HI-16: initial and per-action frames are independent switches. The
+    # historical `initial-frame` ablation secretly enabled both (one shared
+    # capture callable) - that confound is exactly what decoupling kills.
     initial_frame: bool = False
+    per_action_frames: bool = False
+
+    @property
+    def needs_capture(self) -> bool:
+        return self.initial_frame or self.per_action_frames
 
 
 ABLATIONS: tuple[Ablation, ...] = (
@@ -391,6 +399,7 @@ def run_task(
             "prompt_sha256": hashlib.sha256(system.encode()).hexdigest()[:12],
             "toolset": ablation.toolset,
             "initial_frame": ablation.initial_frame,
+            "per_action_frames": ablation.per_action_frames,
             "thinking": thinking,
         }
         try:
@@ -399,8 +408,11 @@ def run_task(
                 recording_chat,
                 executor.run,
                 max_turns=max_turns,
-                capture=capture if ablation.initial_frame else None,
+                capture=capture if ablation.needs_capture else None,
+                # Explicit booleans: False with capture present is the legal
+                # ablation (HI-16), not the library default-on.
                 initial_frame=ablation.initial_frame,
+                per_action_frames=ablation.per_action_frames,
                 system_prompt=system,
                 allowed_verbs=TOOLSETS[ablation.toolset],
                 answer_allowed=task.answer_allowed,

@@ -266,7 +266,8 @@ def voice_loop(
     chat: Callable[[list[dict]], str],
     execute: Callable[[Command], str],
     capture: Callable[[], Path] | None = None,
-    initial_frame: bool = False,
+    # HI-16: None sentinel - brain.run defaults to on when capture present.
+    initial_frame: bool | None = None,
     live: bool = False,
     answer_allowed: bool = True,
     max_turns: int = 100,

@@ -174,3 +174,17 @@ def test_failed_call_is_logged_with_the_error(tmp_path: Path, monkeypatch):
         pass
     (entry,) = read_lines(tmp_path, "r")
     assert entry["response"] == {"error": "HTTP 500 from x"}
+
+
+def test_no_directory_until_first_write_or_session_start(tmp_path: Path):
+    log = ModelLog(root=tmp_path, run_id="lazy")
+    assert not (tmp_path / "lazy").exists()  # never an empty dir (HI-20)
+    log.session_start(task_sha256="abc", mode="dry-run", model="m")
+    assert (tmp_path / "lazy").is_dir()
+    lines = (tmp_path / "lazy" / "session.jsonl").read_text().splitlines()
+    assert len(lines) == 1
+    entry = json.loads(lines[0])
+    assert entry["kind"] == "session_start" and entry["run_id"] == "lazy"
+    assert entry["task_sha256"] == "abc" and entry["mode"] == "dry-run"
+    log.session_start(task_sha256="again")  # once per instance
+    assert len((tmp_path / "lazy" / "session.jsonl").read_text().splitlines()) == 1
