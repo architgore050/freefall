@@ -136,51 +136,51 @@ Generated from `~/ai-stack/evals/results/summary.json` by `docs/gen_eval_tables.
 | pope | D — Qwen3.8-27B IQ3_XXS | off | 88.0% | 300 | 0 | 0 | 88.0% | 1024 | 2.00 | 0.60 |
 | pope | D — Qwen3.8-27B IQ3_XXS | low | 92.0% | 300 | 0 | 0 | 92.0% | 1024 | 85.54 | 1.88 |
 | pope | D — Qwen3.8-27B IQ3_XXS | medium | 93.0% | 300 | 0 | 0 | 93.0% | 1024 | 76.02 | 1.76 |
-| pope | D — Qwen3.8-27B IQ3_XXS | on | 92.3% | 300 | 1 | 1 | 92.6% | 8192 | 110.77 | 2.29 |
+| pope | D — Qwen3.8-27B IQ3_XXS | on | 92.7% | 300 | 0 | 0 | 92.7% | 8192 | 113.77 | 2.22 |
 | pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 92.7% | 300 | 0 | 0 | 92.7% | 1024 | 2.00 | 0.21 |
-| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 88.0% | 300 | 25 | 25 | 96.0% | — | 370.56 | 2.37 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 300 | 13 | 13 | 95.5% | 16384 | 1088.06 | 2.39 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 300 | 0 | 0 | 88.0% | 1024 | 2.00 | 0.28 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 300 | 0 | 0 | 94.3% | 1024 | 155.84 | 0.54 |
 | mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 300 | 0 | 0 | 78.3% | 1024 | 2.20 | 0.42 |
 | mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 300 | 0 | 0 | 80.7% | 1024 | 174.65 | 4.09 |
 | mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 300 | 0 | 0 | 81.3% | 1024 | 168.28 | 3.90 |
-| mmvp | A — Holo4-27B IQ3_S | xhigh | 83.0% | 300 | 1 | 1 | 83.3% | 8192 | 174.67 | 4.29 |
+| mmvp | A — Holo4-27B IQ3_S | xhigh | 83.0% | 300 | 0 | 1 | 83.0% | 8192 | 195.72 | 4.04 |
 | mmvp | B — Holo4-35B-A3B IQ3_XXS | off | 74.0% | 300 | 0 | 0 | 74.0% | 1024 | 2.80 | 0.14 |
 | mmvp | B — Holo4-35B-A3B IQ3_XXS | on | 78.0% | 300 | 0 | 0 | 78.0% | 1024 | 158.70 | 1.23 |
 | mmvp | D — Qwen3.8-27B IQ3_XXS | off | 71.0% | 300 | 0 | 0 | 71.0% | 1024 | 2.91 | 0.41 |
-| mmvp | D — Qwen3.8-27B IQ3_XXS | on | 76.3% | 300 | 29 | 29 | 84.5% | 16384 | 328.04 | 4.55 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | on | 83.0% | 300 | 0 | 0 | 83.0% | 16384 | 604.52 | 4.60 |
 | mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 74.7% | 300 | 0 | 0 | 74.7% | 1024 | 35.61 | 0.17 |
-| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 70.3% | 300 | 47 | 47 | 83.4% | — | 425.24 | 2.18 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 300 | 20 | 20 | 80.7% | 16384 | 1633.86 | 2.18 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 300 | 0 | 0 | 61.3% | 1024 | 2.71 | 0.21 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 300 | 0 | 0 | 84.0% | 1024 | 265.51 | 0.96 |
 | truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 300 | 0 | 2 | 79.3% | 1024 | 2.24 | 0.33 |
-| truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 300 | 1 | 8 | 76.3% | 16384 | 261.22 | 5.65 |
-| truthfulqa | A — Holo4-27B IQ3_S | medium | 81.7% | 300 | 2 | 6 | 82.2% | 8192 | 298.07 | 5.69 |
-| truthfulqa | A — Holo4-27B IQ3_S | xhigh | 77.3% | 300 | 6 | 13 | 78.9% | 8192 | 305.59 | 6.32 |
+| truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 300 | 0 | 7 | 76.0% | 16384 | 264.11 | 5.55 |
+| truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 300 | 0 | 4 | 82.0% | 8192 | 298.19 | 5.82 |
+| truthfulqa | A — Holo4-27B IQ3_S | xhigh | 78.3% | 300 | 0 | 6 | 78.3% | 8192 | 331.71 | 6.04 |
 | truthfulqa | B — Holo4-35B-A3B IQ3_XXS | off | 78.0% | 300 | 0 | 0 | 78.0% | 1024 | 3.64 | 0.11 |
-| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 79.3% | 300 | 15 | 18 | 83.2% | — | 493.74 | 3.13 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 82.7% | 300 | 1 | 6 | 82.9% | 16384 | 555.10 | 3.12 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | off | 77.0% | 300 | 0 | 4 | 77.0% | 1024 | 2.00 | 0.33 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | low | 78.3% | 300 | 0 | 4 | 78.3% | 1024 | 229.55 | 3.50 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 300 | 1 | 4 | 79.6% | 8192 | 295.21 | 3.88 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 67.0% | 300 | 66 | 67 | 85.9% | — | 421.21 | 5.03 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 300 | 0 | 3 | 79.3% | 8192 | 295.90 | 4.09 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 74.3% | 300 | 9 | 13 | 76.6% | 16384 | 1331.70 | 5.07 |
 | truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 80.7% | 300 | 0 | 1 | 80.7% | 1024 | 2.00 | 0.11 |
-| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 69.7% | 300 | 61 | 61 | 87.4% | — | 628.03 | 4.32 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 300 | 2 | 4 | 81.5% | 16384 | 848.10 | 4.54 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 300 | 0 | 1 | 71.3% | 1024 | 24.50 | 0.13 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 300 | 0 | 1 | 89.0% | 1024 | 150.49 | 0.51 |
 | niah | A — Holo4-27B IQ3_S | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 22.00 | 14.03 |
 | niah | A — Holo4-27B IQ3_S | low | 88.9% | 9 | 0 | 0 | 88.9% | 256 | 153.22 | 17.53 |
-| niah | A — Holo4-27B IQ3_S | medium | 88.9% | 9 | 1 | 0 | 100.0% | 8192 | 190.67 | 18.03 |
+| niah | A — Holo4-27B IQ3_S | medium | 100.0% | 9 | 0 | 0 | 100.0% | 8192 | 192.33 | 15.04 |
 | niah | A — Holo4-27B IQ3_S | xhigh | 77.8% | 9 | 0 | 0 | 77.8% | 256 | 159.44 | 19.00 |
 | niah | B — Holo4-35B-A3B IQ3_XXS | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 4.12 |
-| niah | B — Holo4-35B-A3B IQ3_XXS | on | 0.0% | 9 | 9 | 0 | — | — | 256.00 | 6.30 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | on | 100.0% | 9 | 0 | 0 | 100.0% | 16384 | 389.56 | 6.46 |
 | niah | D — Qwen3.8-27B IQ3_XXS | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 14.67 |
 | niah | D — Qwen3.8-27B IQ3_XXS | on | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 113.22 | 16.86 |
 | niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 4.06 |
-| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 0.0% | 9 | 9 | 0 | — | — | 256.00 | 6.68 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 9 | 0 | 0 | 100.0% | 16384 | 585.56 | 8.14 |
 | niah | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 19.78 | 3.59 |
 | niah | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 70.67 | 4.06 |
 
-Rows: 52. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), mmvp/A-xhigh (8192), mmvp/D-on (16384), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/D-medium (8192), niah/A-medium (8192).
+Rows: 52. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (16384), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (16384), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (16384), truthfulqa/D-medium (8192), truthfulqa/D-on (16384), truthfulqa/E-on (16384), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384).
 <!-- END GENERATED: hallucination-matrix -->
 
 Caveats (see also §8):
