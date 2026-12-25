@@ -26,12 +26,15 @@ def recorder():
     return seen, execute
 
 
-def test_done_stops_the_loop(tmp_path: Path):
+def test_done_stops_the_loop_as_unverified(tmp_path: Path):
     replies = ['open calculator\ntype "2+2"\npress return', 'done "calculator shows 4"']
     seen, execute = recorder()
     result = brain.run("compute 2+2", scripted(replies), execute, max_turns=10, trace_path=tmp_path / "t.jsonl")
-    assert result.done and result.summary == "calculator shows 4"
-    assert result.stopped == "done"
+    # HI-09: a bare done claim (no caller predicate) is unverified, never success.
+    assert not result.done and result.done_claimed and not result.verified
+    assert result.summary == "calculator shows 4"
+    assert result.stopped == "done_unverified"
+    assert '"kind": "done_unverified"' in (tmp_path / "t.jsonl").read_text()
     assert [c.verb for c in seen] == ["open", "type", "press", "done"]
     assert len(result.turns) == 2
     assert (tmp_path / "t.jsonl").read_text().count("\n") >= 4
@@ -98,21 +101,159 @@ def test_no_commands_feeds_error_back():
 
     _, execute = recorder()
     result = brain.run("x", chat, execute, max_turns=5)
-    assert result.done
+    assert result.done_claimed and result.stopped == "done_unverified"
     assert "ERROR: no command lines" in messages_seen[1][-1]
 
 
-def test_prose_is_treated_as_answer(tmp_path: Path):
+def test_prose_is_treated_as_answer_when_answer_allowed(tmp_path: Path):
     messages_seen = []
 
     def chat(messages):
         messages_seen.append([m["content"] for m in messages])
         return "I would open the calculator."
 
-    result = brain.run("x", chat, DryRun(tmp_path / "t.jsonl").run, max_turns=5)
+    result = brain.run("x", chat, DryRun(tmp_path / "t.jsonl").run, max_turns=5, answer_allowed=True)
     assert result.done and result.stopped == "answer"
     assert result.summary == "I would open the calculator."
     assert len(messages_seen) == 1  # no further turns after an answer
+
+
+def test_prose_on_action_task_spends_budget_then_stops_visibly(tmp_path: Path):
+    seen, execute = recorder()
+    replies = ["I would open the calculator."] * 5
+    result = brain.run("open it", scripted(replies), execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    # HI-15/MD-34: budget 2 retries, the 3rd prose turn stops prose_budget.
+    assert not result.done and result.stopped == "prose_budget"
+    assert "prose budget exhausted" in result.summary
+    assert len(result.turns) == 3
+    assert seen == []  # prose is never synthesised into a say on action tasks
+    assert '"reason": "prose_budget"' in (tmp_path / "t.jsonl").read_text()
+
+
+def test_prose_then_command_recovers_within_budget():
+    seen, execute = recorder()
+    replies = ["let me think", "press return", 'done "pressed it"']
+    result = brain.run("x", scripted(replies), execute, max_turns=5)
+    assert result.stopped == "done_unverified" and result.done_claimed
+    assert [c.verb for c in seen] == ["press", "done"]
+
+
+def test_rejected_known_verb_is_never_spoken_as_answer():
+    # Restricted toolset: the parser rejects click; brain must error, not say it.
+    from freefall.commands import TOOLSETS
+
+    seen, execute = recorder()
+    replies = ["click 500 500", "click 500 500", "press return", 'done "clicked"']
+    result = brain.run(
+        "click it", scripted(replies), execute, max_turns=5,
+        allowed_verbs=TOOLSETS["restricted"],
+    )
+    assert result.stopped == "done_unverified"
+    assert "say" not in [c.verb for c in seen]
+    assert seen[0].verb == "click" and not seen[0].ok  # rejected, recorded as error
+
+
+def test_repeated_rejected_known_verb_stops_prose_budget():
+    from freefall.commands import TOOLSETS
+
+    seen, execute = recorder()
+    result = brain.run(
+        "click it", scripted(["click 500 500"] * 5), execute, max_turns=5,
+        allowed_verbs=TOOLSETS["restricted"],
+    )
+    assert result.stopped == "prose_budget" and len(result.turns) == 3
+    assert "say" not in [c.verb for c in seen]
+
+
+def test_prose_starting_with_a_verb_word_is_rejected_not_an_answer():
+    seen, execute = recorder()
+    messages_seen = []
+
+    def chat(messages):
+        messages_seen.append(str(messages))
+        return next(replies)
+
+    replies = iter(["Click the blue button please.", 'done "all done"', 'done "all done"'])
+    result = brain.run("click it", chat, execute, max_turns=5)
+    assert "say" not in [c.verb for c in seen]
+    assert "rejected command" in messages_seen[1]
+    assert result.stopped == "done_unverified" and result.done_claimed
+
+
+def _error_on_open():
+    seen = []
+
+    def execute(cmd: Command) -> str:
+        seen.append(cmd)
+        if cmd.verb == "open":
+            return f"{cmd.line!r} -> ERROR: cannot open (not executed)"
+        return f"ran {cmd.line}"
+
+    return seen, execute
+
+
+def test_done_after_unacknowledged_error_refused_once_then_accepted_unverified():
+    seen, execute = _error_on_open()
+    messages_seen = []
+
+    def chat(messages):
+        messages_seen.append(str(messages))
+        return next(replies)
+
+    replies = iter(
+        ["open calculator", 'done "calculator shows 4"', 'done "calculator shows 4"']
+    )
+    result = brain.run("compute 2+2", chat, execute, max_turns=5)
+    # Refused done was never executed/spoken; the re-sent done is accepted
+    # unverified (not a no_progress stop - refused done is exempt).
+    assert [c.verb for c in seen].count("done") == 1
+    assert "done refused as unverified" in messages_seen[2]
+    assert result.stopped == "done_unverified" and result.done_claimed and not result.done
+
+
+def test_done_acknowledging_the_error_is_accepted_without_refusal():
+    seen, execute = _error_on_open()
+    replies = iter(["open calculator", 'done "open failed: calculator could not be opened"'])
+    result = brain.run("compute 2+2", scripted(replies), execute, max_turns=5)
+    assert [c.verb for c in seen].count("done") == 1
+    assert result.stopped == "done_unverified" and result.summary.startswith("open failed")
+
+
+def test_done_after_error_recovered_by_successful_retry_is_not_refused():
+    seen, execute = _error_on_open()
+    calls = {"n": 0}
+
+    def flaky(cmd: Command) -> str:
+        seen.append(cmd)
+        calls["n"] += 1
+        if cmd.verb == "open" and calls["n"] == 1:
+            return "'open calculator' -> ERROR: cannot open (not executed)"
+        return f"ran {cmd.line}"
+
+    replies = iter(["open calculator", "open calculator", 'done "calculator is open"'])
+    result = brain.run("compute 2+2", scripted(replies), flaky, max_turns=5)
+    assert [c.verb for c in seen].count("done") == 1
+    assert result.stopped == "done_unverified"
+
+
+def test_done_check_predicate_verifies_the_claim():
+    seen, execute = recorder()
+    replies = ["press return", 'done "calculator shows 4"']
+    result = brain.run(
+        "compute 2+2", scripted(replies), execute, max_turns=5,
+        done_check=lambda summary, turns: summary == "calculator shows 4",
+    )
+    assert result.done and result.verified and result.stopped == "done"
+
+
+def test_done_check_predicate_failure_stays_unverified():
+    _, execute = recorder()
+    replies = ["press return", 'done "calculator shows 4"']
+    result = brain.run(
+        "compute 2+2", scripted(replies), execute, max_turns=5,
+        done_check=lambda summary, turns: False,
+    )
+    assert not result.done and result.done_claimed and result.stopped == "done_unverified"
 
 
 def test_observation_appended_to_history():
@@ -160,7 +301,7 @@ def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Pat
         trace_path=tmp_path / "t.jsonl",
         capture=capture,
     )
-    assert result.done
+    assert result.done_claimed and result.stopped == "done_unverified"
     assert len(pngs) == 2
     image_messages = [
         m for m in seen[1] if m["role"] == "user" and isinstance(m["content"], list)
@@ -201,8 +342,9 @@ def test_no_settle_without_capture(monkeypatch):
 def test_no_settle_for_failed_or_done_commands(tmp_path: Path, monkeypatch):
     slept = []
     monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
-    replies = iter(['click a b\ndone "nothing"'])
-    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=lambda: tmp_path / "f.png")
+    # First done is refused (click errored, unacknowledged); the ack re-send ends it.
+    replies = iter(['click a b\ndone "nothing"', 'done "click failed"'])
+    brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=3, capture=lambda: tmp_path / "f.png")
     assert slept == []
 
 
@@ -213,11 +355,11 @@ def test_done_and_errors_are_not_followed_by_a_capture(tmp_path: Path):
         pngs.append(1)
         return tmp_path / "f.png"
 
-    replies = iter(["click a b\ndone \"nothing\""])
+    replies = iter(["click a b\ndone \"nothing\"", 'done "click failed"'])
 
-    result = brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=2, capture=capture)
-    assert result.done
-    assert pngs == []  # click a b has a parse error; done ends the run
+    result = brain.run("x", lambda m: next(replies), lambda cmd: "recorded", max_turns=3, capture=capture)
+    assert result.done_claimed and result.stopped == "done_unverified"
+    assert pngs == []  # click a b has a parse error; done never triggers a capture
 
 
 def test_observe_sends_one_initial_frame_with_the_task(tmp_path: Path):

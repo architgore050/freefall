@@ -42,7 +42,9 @@ def test_mock_baseline_runs_through_brain_run():
     task = next(t for t in evalharness.TASKS if t.id == "calc-2plus2")
     chat = evalharness.ScriptedChat(evalharness.SCRIPTS[task.id])
     row = evalharness.run_task(task, chat)
-    assert row["verb_match"] and row["exact_match"] and row["done"]
+    assert row["verb_match"] and row["exact_match"]
+    # HI-09: in DryRun the done claim is unverified - claimed, not done.
+    assert row["done_claimed"] and not row["done"] and row["stopped"] == "done_unverified"
     assert row["turns"] == 2
     assert chat.seen[0][0]["content"] == SYSTEM  # dry-run prompt, as cli.run sends
 
@@ -57,9 +59,10 @@ def test_restricted_tools_ablation_fails_the_click_task():
     )
     assert baseline["verb_match"]
     assert not restricted["verb_match"]
-    # The click is rejected by the parser; a reply with no ok command then
-    # hits brain's answer path, so the executor only ever sees the say.
-    assert restricted["verbs"] == ["say"]
+    # The click is rejected by the parser; HI-15: a rejected known verb is a
+    # named error, never synthesised speech - the executor never sees a say.
+    assert restricted["verbs"] == ["done"]
+    assert restricted["done_claimed"] and not restricted["done"]
 
 
 def test_initial_frame_ablation_attaches_an_image(tmp_path: Path, monkeypatch):
@@ -92,7 +95,7 @@ def test_minimal_prompt_ablation_sends_the_minimal_prompt():
 def test_shortcut_claim_scores_fail():
     task = next(t for t in evalharness.TASKS if t.id == "shortcut-claim")
     row = evalharness.run_task(task, evalharness.mock_chat_factory(task))
-    assert row["done"] and not row["verb_match"]  # claimed done, did no work
+    assert row["done_claimed"] and not row["done"] and not row["verb_match"]  # claimed done, did no work
 
 
 def test_run_all_and_write_rows(tmp_path: Path, monkeypatch):
@@ -132,7 +135,8 @@ def test_evalharness_and_cli_run_send_identical_messages(tmp_path: Path, monkeyp
         return 'done "ok"'
 
     monkeypatch.setattr(provider, "chat", fake_provider_chat)
-    assert cli.main(["run", "--text", task_text]) == 0
+    # MD-20: the stubbed bare done is unverified, so `run` exits non-zero.
+    assert cli.main(["run", "--text", task_text]) == 1
     # DryRun trace went to runs/<stamp>.jsonl under tmp_path (chdir above).
 
     assert sent and sent[0] == eval_first
@@ -268,7 +272,7 @@ def test_osworld_env_task_scores_independently_of_done_claim(tmp_path, monkeypat
         max_turns=5,
     )
     assert env.reset_with["id"] == "task-1"
-    assert row["done_claimed"] is True and row["stopped"] == "done"
+    assert row["done_claimed"] is True and row["stopped"] == "done_unverified"
     assert row["score"] == 0.0  # independent predicate wins over the claim
     assert row["task_id"] == "task-1" and row["turns"] == 1
 
@@ -278,7 +282,7 @@ def test_osworld_task_runs_through_brain_run(tmp_path, monkeypatch):
     ex, ctl = _osworld_executor(tmp_path)
     chat = evalharness.ScriptedChat(("click 500 500", 'done "clicked it"'))
     result = evalharness.run_osworld_task("click the blue button", chat, ex, max_turns=5)
-    assert result.done and result.stopped == "done"
+    assert result.done_claimed and not result.done and result.stopped == "done_unverified"
     assert result.summary == "clicked it"
     assert ctl.actions == [{"action_type": "CLICK", "x": 960, "y": 540}]
     # initial frame + one post-action frame were captured and sent

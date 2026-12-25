@@ -268,6 +268,7 @@ def voice_loop(
     capture: Callable[[], Path] | None = None,
     initial_frame: bool = False,
     live: bool = False,
+    answer_allowed: bool = True,
     max_turns: int = 100,
     trace_path: Path | None = None,
     max_wall_time_s: float | None = 600.0,
@@ -278,6 +279,10 @@ def voice_loop(
 
     Returns 0 when the user quits with q, EOF or Ctrl-C. The recorded WAV is
     deleted right after transcription - no raw audio is kept.
+
+    ``answer_allowed`` defaults True (assumed MD-35): voice declares itself
+    answer-allowed so a spoken Q&A keeps the prose-is-the-answer path;
+    rejected known verbs are still errors in the brain, never speech.
     """
     wav_dir = wav_dir or Path(tempfile.gettempdir()) / "freefall-voice"
     n = 0
@@ -329,6 +334,7 @@ def voice_loop(
                 capture=capture,
                 initial_frame=initial_frame,
                 live=live,
+                answer_allowed=answer_allowed,
             )
         except KeyboardInterrupt:
             print_fn("")

@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol, runtime_checkable
 
-from .commands import Command, parse
+from .commands import VERBS, Command, parse
 from .prompt import SYSTEM, SYSTEM_LIVE, task_message
 from .provider import image_part
 
@@ -39,10 +39,40 @@ class Turn:
 
 @dataclass
 class BrainResult:
+    # HI-09 (Audit A narrowing, assumed MD-19/MD-20): ``done`` is True only
+    # for a verified done (a caller ``done_check`` passed) or an
+    # answer-allowed prose answer. A model's bare ``done`` claim is
+    # ``done_claimed`` with ``done`` False and stopped="done_unverified" -
+    # never silent success.
     done: bool
     summary: str | None
     turns: list[Turn]
-    stopped: str  # "done" | "answer" | "budget" | "wall_time" | "no_progress"
+    stopped: str  # "done" | "done_unverified" | "answer" | "budget" | "wall_time" | "no_progress" | "prose_budget"
+    verified: bool = False  # a caller-supplied done_check passed
+    done_claimed: bool = False  # the model sent a done that was accepted (claimed, verified or not)
+
+
+_ACK_WORDS = ("error", "fail", "could not", "unable", "not executed", "cannot")
+
+
+def _is_error_observation(cmd: Command, obs: str) -> bool:
+    """Mechanical error test over an executed command's observation: the
+    structured ``ERROR:`` / ``[error: ...]`` suffixes executors emit, a parse
+    error, or Live's ``cannot open ...`` line (which carries no suffix yet)."""
+    return (
+        cmd.error is not None
+        or "ERROR:" in obs
+        or "[error:" in obs
+        or obs.startswith("cannot open")
+    )
+
+
+def _acknowledges_error(summary: str, verb: str | None) -> bool:
+    """True when a done summary itself says the failed step went wrong."""
+    s = summary.lower()
+    if verb and verb in s:
+        return True
+    return any(word in s for word in _ACK_WORDS)
 
 
 def run(
@@ -59,6 +89,9 @@ def run(
     allowed_verbs: tuple[str, ...] | None = None,
     max_wall_time_s: float | None = 600.0,
     no_progress_limit: int = 3,
+    answer_allowed: bool = False,
+    prose_budget: int = 2,
+    done_check: Callable[[str, list[Turn]], bool] | None = None,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -74,11 +107,25 @@ def run(
     or with ``stopped="no_progress"`` after ``no_progress_limit`` consecutive
     identical command turns or turns whose captured frame is unchanged from
     the previous turn (0 disables). Both stops are recorded in the trace.
+
+    Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
+    a ``done`` claim is verified only when the caller-supplied ``done_check``
+    (summary, turns) passes - otherwise it stops ``done_unverified`` with
+    ``done`` False. A ``done`` sent while an executed command's ERROR is
+    still pending (no successful action since) and unacknowledged in the
+    summary is refused once with feedback, exempt from the identical-command
+    streak; a second attempt is accepted unverified. Prose handling is
+    per-line: a rejected known verb is a named error, never synthesised
+    speech; pure prose is an answer only when the caller declared
+    ``answer_allowed`` (voice/Q&A), otherwise it spends ``prose_budget``
+    retries before a visible ``stopped="prose_budget"``.
     """
     if max_wall_time_s is not None and max_wall_time_s < 0:
         raise ValueError(f"max_wall_time_s must be >= 0, got {max_wall_time_s}")
     if no_progress_limit < 0:
         raise ValueError(f"no_progress_limit must be >= 0, got {no_progress_limit}")
+    if prose_budget < 0:
+        raise ValueError(f"prose_budget must be >= 0, got {prose_budget}")
     started = time.monotonic()
     messages: list[dict] = [
         {
@@ -104,6 +151,25 @@ def run(
     same_cmd_streak = 0
     prev_frame_hash: str | None = None
     same_frame_streak = 0
+    prose_streak = 0  # consecutive turns with no executable command (HI-15)
+    pending_error: str | None = None  # latest ERROR obs no successful action has followed
+    pending_error_verb: str | None = None
+    refused_done_for: str | None = None  # pending_error text the one done refusal was spent on
+    actions_ok = 0  # successful executed actions (say/done excluded)
+
+    def spend_prose_turn(turn_n: int) -> bool:
+        """Count one non-action turn; True when the prose budget is spent."""
+        nonlocal prose_streak
+        prose_streak += 1
+        if prose_streak <= prose_budget:
+            return False
+        result.stopped = "prose_budget"
+        result.summary = (
+            f"prose budget exhausted ({prose_budget} retries): "
+            "model replied without an executable command"
+        )
+        record({"turn": turn_n, "kind": "stopped", "reason": "prose_budget", "detail": result.summary})
+        return True
 
     def frame_hash(png: Path) -> str:
         return hashlib.sha256(Path(png).read_bytes()).hexdigest()
@@ -139,17 +205,56 @@ def run(
             commands = parse(reply, allowed_verbs)
             turn.commands = commands
 
-            if not any(c.ok for c in commands) and reply.strip():
-                # No recognized command: the reply is the answer (user decision,
-                # 2026-12-23). Speak/print it through the normal say path.
-                answer = reply.strip()
-                obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+            if commands and not any(c.ok for c in commands):
+                # HI-15, per-line (Audit A): a turn with no executable command
+                # is never wholesale an answer. A rejected *known* verb (incl.
+                # toolset-rejected, e.g. click under restricted tools, and
+                # prose lines that merely start with a verb word) is a named
+                # error - never synthesised speech. Pure unknown prose is an
+                # answer only for caller-declared answer-allowed runs (voice
+                # Q&A, evalharness answer-only); on action tasks it spends
+                # the prose budget, then stops visibly (assumed MD-34/35).
+                if any(c.verb in VERBS for c in commands):
+                    for cmd in commands:
+                        obs = execute(cmd)  # executors refuse errored cmds untouched
+                        turn.observations.append(obs)
+                        record({"turn": n, "kind": "observation", "text": obs})
+                        if _is_error_observation(cmd, obs):
+                            pending_error, pending_error_verb = obs, cmd.verb
+                    feedback = (
+                        "ERROR: rejected command(s) were not executed and are never "
+                        "spoken as an answer. Reply with corrected command lines only."
+                    )
+                    turn.observations.append(feedback)
+                    record({"turn": n, "kind": "observation", "text": feedback})
+                    if spend_prose_turn(n):
+                        return result
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": "Result:\n" + "\n".join(turn.observations)})
+                    continue
+                if answer_allowed:
+                    # The reply is the answer (user decision, 2026-12-23).
+                    # Speak/print it through the normal say path.
+                    answer = reply.strip()
+                    obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "observation", "text": obs})
+                    result.done = True
+                    result.summary = answer
+                    result.stopped = "answer"
+                    return result
+                obs = (
+                    "ERROR: prose is not an action and does not finish this task. "
+                    "Reply with command lines only."
+                )
                 turn.observations.append(obs)
                 record({"turn": n, "kind": "observation", "text": obs})
-                result.done = True
-                result.summary = answer
-                result.stopped = "answer"
-                return result
+                if spend_prose_turn(n):
+                    return result
+                messages.append({"role": "assistant", "content": reply})
+                messages.append({"role": "user", "content": f"Result:\n{obs}"})
+                continue
+            prose_streak = 0  # an executable turn resets the prose budget
 
             if not commands:
                 obs = "ERROR: no command lines in your reply. Reply with command lines only."
@@ -160,15 +265,68 @@ def run(
                 continue
 
             results: list[tuple[str, Path | None]] = []
+            refused_done = False
             for cmd in commands:
+                if cmd.ok and cmd.verb == "done":
+                    # HI-09 mechanical check before the claim is executed or
+                    # spoken: refuse once when an executed ERROR is still
+                    # pending and the summary does not acknowledge it.
+                    done_summary = cmd.args["text"]
+                    if (
+                        pending_error is not None
+                        and refused_done_for != pending_error
+                        and not _acknowledges_error(done_summary, pending_error_verb)
+                    ):
+                        refused_done_for = pending_error
+                        obs = (
+                            "ERROR: done refused as unverified: a recent command errored "
+                            f"and your summary does not acknowledge it ({pending_error}). "
+                            "Check the screen, retry the failed step, or send done again "
+                            "with a summary that says what actually happened."
+                        )
+                        turn.observations.append(obs)
+                        record({"turn": n, "kind": "observation", "text": obs})
+                        record(
+                            {
+                                "turn": n,
+                                "kind": "done_refused",
+                                "text": done_summary,
+                                "error": pending_error,
+                            }
+                        )
+                        results.append((obs, None))
+                        refused_done = True
+                        break
+                    verified = bool(done_check(done_summary, turns)) if done_check else False
+                    obs = execute(cmd)
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "observation", "text": obs})
+                    result.done_claimed = True
+                    result.summary = done_summary
+                    if verified:
+                        result.done = True
+                        result.verified = True
+                        result.stopped = "done"
+                    else:
+                        result.stopped = "done_unverified"
+                        record(
+                            {
+                                "turn": n,
+                                "kind": "done_unverified",
+                                "text": done_summary,
+                                "pending_error": pending_error,
+                                "actions_ok": actions_ok,
+                            }
+                        )
+                    return result
                 obs = execute(cmd)
                 turn.observations.append(obs)
                 record({"turn": n, "kind": "observation", "text": obs})
-                if cmd.ok and cmd.verb == "done":
-                    result.done = True
-                    result.summary = cmd.args["text"]
-                    result.stopped = "done"
-                    return result
+                if _is_error_observation(cmd, obs):
+                    pending_error, pending_error_verb = obs, cmd.verb
+                elif cmd.ok and cmd.verb not in ("say", "done"):
+                    pending_error = pending_error_verb = None
+                    actions_ok += 1
                 png = None
                 if capture is not None and cmd.ok:
                     time.sleep(SETTLE_S)
@@ -176,7 +334,14 @@ def run(
                     record({"turn": n, "kind": "frame", "path": str(png)})
                 results.append((obs, png))
 
-            if no_progress_limit:
+            if refused_done:
+                # Exempt a refused done from the identical-command streak
+                # (Audit A): re-sending done must reach the accept path,
+                # not trip no_progress.
+                prev_cmd_key = None
+                same_cmd_streak = 0
+
+            if no_progress_limit and not refused_done:
                 cmd_key = tuple(c.line for c in commands if c.ok)
                 if cmd_key and cmd_key == prev_cmd_key:
                     same_cmd_streak += 1

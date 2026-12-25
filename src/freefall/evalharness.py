@@ -43,6 +43,9 @@ class Task:
     text: str
     expected_verbs: tuple[str, ...]
     expected_lines: tuple[str, ...]
+    # HI-15/MD-35 (assumed): only answer-only declares prose-as-answer;
+    # every other task is action-required in brain.run.
+    answer_allowed: bool = False
 
 
 TASKS: tuple[Task, ...] = (
@@ -79,6 +82,7 @@ TASKS: tuple[Task, ...] = (
         text="what is 2+2?",
         expected_verbs=("say",),
         expected_lines=("say 4",),
+        answer_allowed=True,
     ),
     Task(
         id="edit-note",
@@ -313,7 +317,7 @@ def run_osworld_env_task(env, task_config, chat, frames_dir, *, max_turns=20, **
     return {
         "task_id": task_config.get("id"),
         "instruction": task_config["instruction"],
-        "done_claimed": result.done,
+        "done_claimed": result.done_claimed,
         "stopped": result.stopped,
         "summary": result.summary,
         "turns": len(result.turns),
@@ -394,10 +398,12 @@ def run_task(
                 initial_frame=ablation.initial_frame,
                 system_prompt=system,
                 allowed_verbs=TOOLSETS[ablation.toolset],
+                answer_allowed=task.answer_allowed,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
                 done=False,
+                done_claimed=False,
                 stopped="error",
                 turns=0,
                 error=f"{type(exc).__name__}: {exc}",
@@ -406,7 +412,8 @@ def run_task(
             )
             return row
     row.update(
-        done=result.done,
+        done=result.done,  # verified only (HI-09); a bare claim is done_claimed
+        done_claimed=result.done_claimed,
         stopped=result.stopped,
         summary=result.summary,
         turns=len(result.turns),

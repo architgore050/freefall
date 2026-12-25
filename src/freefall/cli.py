@@ -121,6 +121,9 @@ def _run(args: argparse.Namespace) -> int:
             initial_frame=args.live or args.observe,
             live=args.live,
             max_wall_time_s=args.max_wall_time,
+            # MD-35 (assumed): `run` is action-required by default; a Q&A
+            # caller (describe-screen) declares --answer-allowed.
+            answer_allowed=args.answer_allowed,
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -133,6 +136,11 @@ def _run(args: argparse.Namespace) -> int:
 
     for turn in result.turns:
         print(f"--- turn {turn.n}: {len(turn.commands)} command(s)")
+    # MD-20 (assumed): an unverified done on an action task is not success -
+    # it exits non-zero; only a verified done or an answer exits 0.
+    if result.stopped == "done_unverified":
+        print(f"done_unverified: {result.summary}")
+        return 1
     if result.done:
         print(f"done: {result.summary}")
         return 0
@@ -264,6 +272,7 @@ def main(argv: list[str] | None = None) -> int:
 
     run = sub.add_parser("run", help="run one task")
     run.add_argument("--text", required=True, help="the task")
+    run.add_argument("--answer-allowed", action="store_true", help="allow a prose reply to finish the task as the answer (Q&A tasks; default: action-required)")
     _session_flags(run)
     run.set_defaults(fn=_run)
 
