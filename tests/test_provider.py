@@ -119,5 +119,6 @@ def test_cli_default_timeout_is_600s(tmp_path: Path, monkeypatch):
         return 'done "ok"'
 
     monkeypatch.setattr(provider, "chat", fake_chat)
-    assert cli.main(["run", "--text", "hi"]) == 0
+    # Bare done claim is unverified (MD-20): exit 1; this test pins the timeout.
+    assert cli.main(["run", "--text", "hi"]) == 1
     assert seen["timeout_s"] == 600.0

@@ -20,6 +20,10 @@ Rules:
 - Work step by step. Send a few commands, read the results, adjust.
 - Never claim something happened that no command did. `done` is only for a \
 task you completed or a failure you are reporting honestly.
+- A `done` claim is reported as unverified unless independent evidence \
+confirms it, and prose narration never finishes a task: reply with \
+command lines, and never send `done` right after an ERROR without \
+saying in the summary what failed.
 - THIS IS A DRY RUN: commands are recorded but NOT executed, and every result \
 says so. Do not pretend they took effect.
 """
@@ -45,6 +49,10 @@ Rules:
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Never claim something happened that no command did. `done` is only for a \
 task you completed or a failure you are reporting honestly.
+- A `done` claim is reported as unverified unless independent evidence \
+confirms it, and prose narration never finishes a task: reply with \
+command lines, and never send `done` right after an ERROR without \
+saying in the summary what failed.
 - Commands EXECUTE FOR REAL on the user's desktop: they click, type and press \
 keys in whatever window is focused.
 """
@@ -57,9 +65,9 @@ Commands: click X Y, type "text", press KEY, open APP, wait [SECONDS], say TEXT,
 
 
 def build_system(*, live: bool = False, variant: str = "full") -> str:
-    """The system prompt for one run. ``variant="full"`` is the historical
-    SYSTEM/SYSTEM_LIVE text, byte for byte; ``"minimal"`` is the ablation
-    prompt with neither the grammar rules nor the dry-run/live note."""
+    """The system prompt for one run. ``variant="full"`` is the
+    SYSTEM/SYSTEM_LIVE text; ``"minimal"`` is the ablation prompt with
+    neither the grammar rules nor the dry-run/live note."""
     if variant == "minimal":
         return SYSTEM_MINIMAL
     if variant == "full":
