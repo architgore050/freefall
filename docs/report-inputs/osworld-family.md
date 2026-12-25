@@ -53,7 +53,8 @@ here, not set up.
     `OSWORLD_LOCAL_MODEL_ID=/home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf`
     (per `config/profiles.yaml` A), `NO_PROXY=localhost,127.0.0.1`. At run
     time the served id MUST be re-read from `GET /v1/models` and recorded —
-    on 2026-12-25 :8080 served profile **D**
+    early on 2026-12-25 :8080 served profile **D**, later (06:56 check,
+    after HALLU-3 restore) profile **A** again — the original sentence continues:
     (`Qwen3.8-27B-GSQ-RCO-IQ3_XXS-mtp.gguf`, llama-server pid 1705498,
     HALLU-3 active); this workstream did not touch it.
   - Caveat: Holo4 models are trained for H Company's hai-agents
@@ -73,17 +74,19 @@ here, not set up.
 `cd ~/ai-stack/evals/osworld && .venv/bin/python local_preflight.py`
 (run 2026-12-25 ~02:11 IST; rerun after deps settle):
 
-- FAIL imports+agent-construct: `ModuleNotFoundError: easyocr` at
-  `desktop_env/evaluators/metrics/docs.py:14` (import-time, via
-  `desktop_env.desktop_env`). `mm_agents.agent.PromptAgent` imports and
-  constructs fine on its own (verified separately); easyocr pulls torch
-  (521.8 MiB wheel) — first install loop died repeatedly on its own 180 s
-  timeout over hostel Wi-Fi; retry without timeout running at memo time.
-  `run.py` additionally needs `wrapt-timeout-decorator` (in the same retry).
+- OK imports+agent-construct (after deps settled): easyocr+torch 2.16,
+  wrapt-timeout-decorator, odfpy, mutagen, pyacoustid, librosa, fastdtw,
+  PyPDF2, pytz installed into `.venv`; `desktop_env.desktop_env`,
+  `mm_agents.agent.PromptAgent` (constructed, model=`local-profileA`) and
+  `run.py --help` all import cleanly. Earlier FAILs were download-timeouts
+  (180 s loop vs 521.8 MiB torch wheel on hostel Wi-Fi), resolved by
+  retrying without the timeout. Full preflight rerun: **PREFLIGHT PASS**.
 - OK manifest-validation: `test_all.json` 368 tasks + `smoke1.json` 1 +
   `subset5.json` 5 — every task file present and JSON-parses.
-- OK gates-info: available RAM 4.5–4.9 GiB (< 10 GiB VM gate);
-  audit-gate SATISFIED=False (file absent; rechecked 02:21 IST).
+- OK gates-info: available RAM 4.2–5.0 GiB across checks (< 10 GiB VM gate);
+  audit-gate **SATISFIED=True** — `audit-gate-verdict.md` landed ~06:35 IST
+  (VERDICT: SATISFIED, line 1; HALLU-3 final summary 06:17, ALL_DONE_E16).
+  Re-verified by reading the file at 06:56 IST.
 - OK docker-info: Docker 29.1.3 daemon reachable (user), `happysixd/osworld-docker`
   image absent locally (pulled on first run), `/dev/kvm` present.
   No userland `qemu-system-x86_64` on PATH (Docker provider runs QEMU
@@ -96,22 +99,31 @@ Guest image: Ubuntu x86 qcow2 zip = 12,273,896,463 B (~12.3 GB, HF
 `sha256:0e6497a9…` matches upstream pinned guideline). Disk: 845 GB total /
 ~189 GB avail — comfortable. Resumable download started 2026-12-25:
 `curl -L -C -` → `evals/osworld/docker_vm_data/Ubuntu.qcow2.zip`
-(manager reuses this zip). Status at 02:21 IST: 656 MB / 12,274 MB (~5%),
-still transferring in background (~48 MB/min ⇒ ~4 h remaining on this
-Wi-Fi); partial file is resumable with the §6 command — do not restart.
+(manager reuses this zip; note: `docker_vm_data/` is gitignored, file is
+local-only). Status at 05:57 IST: **download COMPLETE** — exact size
+12,273,896,463 B verified, ZIP central directory valid (member
+`Ubuntu.qcow2`, 24,460,197,888 B uncompressed). Path taken: first curl
+died at 1.9 GB (HTTP/2 stream error 92 after ~35 min at ~0.95 MB/s);
+resumed with `--http1.1 --retry-all-errors` and finished without restart.
+The Docker manager extracts it atomically on first run — no manual
+extraction needed (and none done: VM boot remains gate-blocked).
 Docker provider
 guest sizing (hardcoded upstream): RAM_SIZE=4G, DISK_SIZE=32G, CPU_CORES=4.
 
-## 4. Episodes: NOT RUN — precise blockers
+## 4. Episodes: NOT RUN — precise blocker (updated 06:56 IST)
 
-1. **Audit gate**: `apps/freefall/docs/report-inputs/audit-gate-verdict.md`
-   does not exist (checked 2026-12-25 ~02:00 IST) → not SATISFIED. Episodes
-   forbidden until it says SATISFIED.
-2. **RAM**: `free -h` available = 4.7–4.9 GiB (25 GiB used, swap 8.0/8.0 GiB
-   full) < ~10 GiB gate. Guest alone needs 4 GiB + Docker/QEMU overhead
-   while the model server + HALLU-3 hold the rest. VM start forbidden.
-3. **GPU lane**: HALLU-3 owns :8080 (profile D serving, pid 1705498,
-   ~13 GB VRAM). No interference permitted.
+1. ~~Audit gate~~ **CLEARED**: `audit-gate-verdict.md` line 1 =
+   `VERDICT: SATISFIED` (landed ~06:35 IST after fix-lane-done 03:26 +
+   HALLU-3 final `summary.json` 06:17). HALLU-3/fix-lane activity is over;
+   :8080 now serves **profile A** (pid 2712668, A GGUF path — exactly the
+   `local.env` model id; re-read via `/v1/models` 06:56, server untouched).
+2. **RAM (sole remaining hard blocker)**: `free -h` available = 4.8 GiB
+   (25 GiB used, swap 8.0/8.0 GiB ~full) < ~10 GiB gate. Docker guest is
+   hardcoded RAM_SIZE=4G + QEMU/Docker overhead on top of the profile-A
+   server's host footprint — booting now would swap-thrash. VM start
+   forbidden by brief until available RAM clears ~10 GiB (e.g. other lanes
+   release memory / idle machine). Everything else (image, deps, preflight
+   PASS) is ready, so episodes can start immediately once RAM clears.
 4. No local `qemu-system-x86_64` binary on user PATH (root VM
    `/vm/disk.qcow2` runs via Docker `glass-vm` container — untouched, per
    brief). Not a blocker for the Docker provider path (QEMU runs inside
@@ -156,9 +168,10 @@ reference only (quant + harness + thinking-off differences all apply).
 cat ~/ai-stack/apps/freefall/docs/report-inputs/audit-gate-verdict.md   # must say SATISFIED
 free -h                                                                  # available >= ~10 GiB
 
-# 1. Finish guest image if the background curl was interrupted (resumable)
-ls -lh ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip        # expect 12273896463 B
-curl -L -C - --retry 8 --retry-delay 15 -o ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip \
+# 1. Guest image already downloaded+verified 2026-12-25 (12,273,896,463 B);
+#    only if missing, fetch resumable (never restart from zero if partial):
+ls -l ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip        # expect 12273896463 B
+curl --http1.1 -L -C - --retry 12 --retry-all-errors --retry-delay 15 -o ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip \
   https://huggingface.co/datasets/xlangai/ubuntu_osworld/resolve/main/Ubuntu.qcow2.zip
 docker pull happysixd/osworld-docker@sha256:0e6497a9295647cf05bf2b2af522fdd79bdeba2737595259cab310a3bcf6baa9
 
@@ -187,6 +200,8 @@ uv run scripts/tools/download_osworld_v2_assets.py --benchmark-release osworld-v
 
 Marker line is appended at the end of this file by OSWORLD-SETUP.
 
-OSWORLD-BLOCKED-FINAL — episodes n=0. Blockers: audit-gate-verdict.md absent
-(not SATISFIED) + available RAM 4.7–4.9 GiB < 10 GiB VM gate + HALLU-3 owns
-:8080. Setup/preflight complete this side; unblock commands in §6.
+OSWORLD-BLOCKED-FINAL — episodes n=0. Sole blocker at final check (06:56
+IST): available RAM 4.8 GiB < 10 GiB VM gate (audit gate SATISFIED 06:35;
+profile A served on :8080 pid 2712668; preflight PASS; guest image complete
+12,273,896,463 B). Unblock = RAM frees to >=~10 GiB avail, then §6 steps
+3–4 verbatim. No scores fabricated; n=0.

@@ -16,7 +16,7 @@ Guest: Docker-QEMU Ubuntu VM (`happysixd/osworld-docker`, 4 GiB RAM /
 
 | variant | profile | thinking | tasks n | success % | mean steps/time | notes |
 |---|---|---|---|---|---|---|
-| OSWorld-Verified (test_all lineage) | — (not run) | off (planned) | 0 | — | — | BLOCKED: audit gate not SATISFIED + available RAM 4.7 GiB < 10 GiB VM gate + HALLU-3 owns :8080 (see osworld-family.md §4/§6) |
+| OSWorld-Verified (test_all lineage) | — (not run) | off (planned) | 0 | — | — | BLOCKED-FINAL: audit gate SATISFIED (06:35 IST), profile A served on :8080, preflight PASS, guest image complete — sole blocker: available RAM 4.8 GiB < 10 GiB VM gate (see osworld-family.md §4/§6) |
 
 Method/caveats (when episodes run): Docker provider, Ubuntu guest,
 screenshot observation, pyautogui action space, temperature 0, stock
