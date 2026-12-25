@@ -83,19 +83,35 @@ Serve configs per profile: `docs/EVAL-RESULTS.md` §1 (`config/profiles.yaml`, `
 
 ### Grounding quality - ScreenSpot-v2 desktop (306 items)
 
-| Profile | Accuracy | Latency / item |
-|---|---|---|
-| A | **96.4%** (295/306, 0 parse errors) | p50 1.77 s, p95 3.13 s (TTFT p50 1.42 s) |
+Headline = **thinking ON at the served template default**, strict parse
+(whole-reply JSON with integer x/y), `max_tokens` 4096, FIX-RUNNER 2026-12-25:
 
-Thinking off (per-request `enable_thinking: false`); old-stack A also 96.4%, B 81.7%, D 95.8%. Detail: `docs/EVAL-RESULTS.md` §2.
+| Profile | Strict accuracy (headline) | Lenient acc | Parse errors | Latency p50 |
+|---|---|---|---|---|
+| D | **87.3%** (267/306) | 96.4% | 29 | 3.35 s |
+| A | 86.9% (266/306) | 98.0% | 34 | 4.45 s |
+| F (Basalt) | 68.0% (208/306) | 79.7% | 57 | 1.36 s |
+| B | 45.4% (139/306) | 92.8% | 163 | 1.72 s |
+| E | 16.7% (51/306) | 92.5% | 250 | 1.71 s |
 
-### Latency - 30-step agent protocol (32K ctx, 40-token actions, 1080p image per step)
+**F does not beat everyone at thinking-on ScreenSpot** (trails D/A by ~19 pts
+strict; worst lenient targeting of the five). Thinking-off A (secondary):
+85.3% strict (261/306), 96.7% lenient, 37 parse errors, p50 1.97 s — the old
+"96.4%, 0 parse errors" headline was thinking-off scored by the lenient regex
+parser and is superseded. Detail: `docs/EVAL-RESULTS.md` §2.
+
+### Latency - 30-step agent protocol (32K ctx, 1080p image per step)
+
+Headline = profile A **thinking ON** (template default, 4096-token cap):
 
 | Profile | TTFT p50 | Decode tok/s p50 | Prefill tok/s p50 |
 |---|---|---|---|
-| A | 38.6 s all steps - 2.7-3.3 s below 24K, 41.0 s at 24-32K | 117.3 | 794.4 (919 at 0-8K, 789 at 24-32K) |
+| A (on) | 7.3 s (0-8K) / 43.9 s all steps - 45.1 s at 24-32K (compaction) | 45.3 (cold 41.6 / warm 45.5) | 738.6 (830.7 cold) |
 
-TTFT p95 42.9 s; the 24-32K TTFT jump is one-turn-at-a-time compaction re-prefill. Per-bucket rows and raw JSON: `docs/EVAL-RESULTS.md` §3.
+Secondary (thinking off, v1): TTFT p50 38.6 s all steps (2.7-3.3 s below 24K),
+decode p50 117.3 tok/s (cold 138.5 / warm 117.0), prefill p50 794.4 tok/s.
+The 24-32K TTFT jump is one-turn-at-a-time compaction re-prefill in both.
+Detail: `docs/EVAL-RESULTS.md` §3.
 
 ### Speech and harness (headlines)
 
@@ -104,7 +120,7 @@ TTFT p95 42.9 s; the 24-32K TTFT jump is one-turn-at-a-time compaction re-prefil
 
 ### Hallucination and perception — all profiles
 
-Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQA MC1: 300 items each; NIAH: 9 items), run with `evals/runner.py` (`run_core.sh` for off/on, `run_extra.sh` for low/medium): same items, prompts and order for every model/mode, greedy sampling (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH). Per-run mode/sampled-model metadata is in `evals/results/*.meta.json`; there is a row in `results/summary.json` for every profile × benchmark × mode below. Thinking modes: `off` = `enable_thinking: false` forced per request; `low`/`medium` = `enable_thinking: true` + `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) = `enable_thinking: true` + `reasoning_effort: xhigh` sent per request (the template-default effort for A, named `on` for the others — see the meta files). Only the modes actually run are listed: A off/low/medium/xhigh on all four benchmarks; B and E/F off/on on all four; D off/low/medium/on on POPE + TruthfulQA and off/on on MMVP + NIAH. F ran unchanged through the same runner against Basalt (`config/serve-F.sh`, model `Qwen4-35B-A3B`, after a POPE-20 smoke); E ran via `config/serve-E.sh` on llama.cpp (the reruns below served E via `engines/scripts/serve-llamacpp.sh`, 32K ctx). Scores count truncated/unparseable answers as wrong (see `summary.json` for `acc_excl_trunc`, truncation and invalid counts per run).
+Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQA MC1: 300 items each; NIAH: 9 items smoke; NIAH90: 90 items, B/D/E run at n=45 core), run with `evals/runner.py` (`run_core.sh` for off/on, `run_extra.sh` for low/medium): same items, prompts and order for every model/mode, greedy sampling (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH). Per-run mode/sampled-model metadata is in `evals/results/*.meta.json`; there is a row in `results/summary.json` for every profile × benchmark × mode below. Thinking modes: `off` = `enable_thinking: false` forced per request; `low`/`medium` = `enable_thinking: true` + `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) = `enable_thinking: true` + `reasoning_effort: xhigh` sent per request (the template-default effort for A, named `on` for the others — see the meta files). Only the modes actually run are listed: A off/low/medium/xhigh on all four benchmarks; B and E/F off/on on all four; D off/low/medium/on on POPE + TruthfulQA and off/on on MMVP + NIAH. F ran unchanged through the same runner against Basalt (`config/serve-F.sh`, model `Qwen4-35B-A3B`, after a POPE-20 smoke); E ran via `config/serve-E.sh` on llama.cpp (the reruns below served E via `engines/scripts/serve-llamacpp.sh`, 32K ctx). Scores count truncated/unparseable answers as wrong (see `summary.json` for `acc_excl_trunc`, truncation and invalid counts per run).
 
 | benchmark | profile/model | thinking | score | n | mean tokens | p50 wall s |
 |---|---|---|---|---|---|---|
@@ -119,7 +135,7 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQ
 | pope | D — Qwen3.8-27B IQ3_XXS | medium | 93.0% | 300 | 76.02 | 1.76 |
 | pope | D — Qwen3.8-27B IQ3_XXS | on | 92.7% | 300 | 113.77 | 2.22 |
 | pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 92.7% | 300 | 2.00 | 0.21 |
-| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 300 | 1088.06 | 2.39 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 300 | 1443.04 | 2.47 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 300 | 2.00 | 0.28 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 300 | 155.84 | 0.54 |
 | mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 300 | 2.20 | 0.42 |
@@ -131,7 +147,7 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQ
 | mmvp | D — Qwen3.8-27B IQ3_XXS | off | 71.0% | 300 | 2.91 | 0.41 |
 | mmvp | D — Qwen3.8-27B IQ3_XXS | on | 83.0% | 300 | 604.52 | 4.60 |
 | mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 74.7% | 300 | 35.61 | 0.17 |
-| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 300 | 1633.86 | 2.18 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 300 | 2179.99 | 2.17 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 300 | 2.71 | 0.21 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 300 | 265.51 | 0.96 |
 | truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 300 | 2.24 | 0.33 |
@@ -139,13 +155,13 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQ
 | truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 300 | 298.19 | 5.82 |
 | truthfulqa | A — Holo4-27B IQ3_S | xhigh | 78.3% | 300 | 331.71 | 6.04 |
 | truthfulqa | B — Holo4-35B-A3B IQ3_XXS | off | 78.0% | 300 | 3.64 | 0.11 |
-| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 82.7% | 300 | 555.10 | 3.12 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 82.7% | 300 | 582.41 | 3.08 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | off | 77.0% | 300 | 2.00 | 0.33 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | low | 78.3% | 300 | 229.55 | 3.50 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 300 | 295.90 | 4.09 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 74.3% | 300 | 1331.70 | 5.07 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 75.3% | 300 | 1329.02 | 5.07 |
 | truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 80.7% | 300 | 2.00 | 0.11 |
-| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 300 | 848.10 | 4.54 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 300 | 902.71 | 4.54 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 300 | 24.50 | 0.13 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 300 | 150.49 | 0.51 |
 | niah | A — Holo4-27B IQ3_S | off | 100.0% | 9 | 22 | 14.03 |
@@ -160,5 +176,15 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQ
 | niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 9 | 585.56 | 8.14 |
 | niah | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 9 | 19.78 | 3.59 |
 | niah | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 9 | 70.67 | 4.06 |
+| niah90 | A — Holo4-27B IQ3_S | off | 98.9% | 90 | 21.26 | 17.88 |
+| niah90 | A — Holo4-27B IQ3_S | xhigh | 94.4% | 90 | 153.66 | 21.47 |
+| niah90 | B — Holo4-35B-A3B IQ3_XXS | off | 100.0% | 45 | 22.80 | 5.48 |
+| niah90 | B — Holo4-35B-A3B IQ3_XXS | on | 100.0% | 45 | 413.29 | 8.50 |
+| niah90 | D — Qwen3.8-27B IQ3_XXS | off | 100.0% | 45 | 22.62 | 18.96 |
+| niah90 | D — Qwen3.8-27B IQ3_XXS | on | 100.0% | 45 | 114.27 | 20.18 |
+| niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 45 | 22.80 | 5.84 |
+| niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 45 | 516.78 | 9.70 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 90 | 17.80 | 1.58 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 90 | 77.81 | 1.64 |
 
-Caveats: A is IQ3_S while B/D/E are IQ3_XXS (different quant classes) and F is an NVFP4 Basalt pack on a different engine, so cross-profile differences confound model, quant and (for F) engine. `off` rows force thinking off per request; `on`/`xhigh` rows send thinking on at xhigh explicitly rather than relying on the served template default. Thinking-mode reruns used a raised thinking budget (max_tokens 16384 for the uniform reruns; files already trunc-0 at 8192 were kept from the first pass at 8192, above the benchmark runner's default cap which truncated reasoning and scored answers as wrong); superseded truncated runs are in evals/results/superseded-trunc256/. Across the 3627 rerun items, observed max completion was 16384 tokens (15749 among items that finished; 45 items hit the 16384 cap), so the recommended standard thinking budget is 16384 (next multiple of 2048 above 15749); 256 / 77 / 53 / 45 of those items would have truncated at 1024 / 4096 / 8192 / 16384 respectively. Five rerun rows still truncate at 16384 and are kept as-is (counts in `summary.json`): pope-E-on 13, mmvp-E-on 20, truthfulqa-D-on 9, truthfulqa-E-on 2, truthfulqa-B-on 1. NIAH has n=9 only — treat it as a smoke check, not a ranking (B/E `on` scored 0% there in the superseded runs because all 9 answers hit the 256-token cap mid-reasoning; both are 100% after the rerun). Cloned agentic-benchmark repos (`src/bench-research/`): none is runnable data-only against this endpoint here — they need VMs, emulators, browsers or external services, or bundle no benchmark items (one line per repo in `evals/bench-research-notes.md`); the benchmarks above come from the fixed item lists in `evals/items/`.
+Caveats: A is IQ3_S while B/D/E are IQ3_XXS (different quant classes) and F is an NVFP4 Basalt pack on a different engine, so cross-profile differences confound model, quant and (for F) engine. `off` rows force thinking off per request; `on`/`xhigh` rows send thinking on at xhigh explicitly rather than relying on the served template default. Headlines in `docs/EVAL-RESULTS.md` §4 score the template-default thinking mode on completed items with trunc counts explicit (`off` secondary); this README table shows raw scores (trunc = wrong). FIX-RUNNER (2026-12-25) reran the five files still truncating at 16384 at `max_tokens` 24576 (`pope-E-on`/`truthfulqa-B-on` whole-file; `truthfulqa-E-on`/`truthfulqa-D-on` trunc-items-only merged into the @16384 finished items — deviation documented in each `*.meta.json` and `docs/report-inputs/fix-measure-runs.md`). Remaining truncations at 24576 (counts in `summary.json`): mmvp-E-on 20, pope-E-on 13, truthfulqa-D-on 4 (was 9 at 16384; +3 correct), truthfulqa-E-on 2, truthfulqa-B-on 1. Superseded vintages: `evals/results/superseded-trunc256/` and `superseded-16384/`. Scores above changed only for truthfulqa-D-on (74.3%→75.3%). NIAH (n=9) is a smoke check only; NIAH90 (new 90-item set, A/F n=90 and B/D/E n=45 core for pace — see the n column) is the ranking-grade retrieval set: 100% everywhere except A-off 98.9% (89/90) and A-xhigh 94.4% (85/90), trunc 0 everywhere. Cloned agentic-benchmark repos (`src/bench-research/`): none is runnable data-only against this endpoint here — they need VMs, emulators, browsers or external services, or bundle no benchmark items (one line per repo in `evals/bench-research-notes.md`); the benchmarks above come from the fixed item lists in `evals/items/`.

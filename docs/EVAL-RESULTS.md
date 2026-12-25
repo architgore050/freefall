@@ -11,12 +11,15 @@ update (one command, stdlib only):
 cd ~/projects/ai-stack/apps/freefall && python3 docs/gen_eval_tables.py
 ```
 
-> Status note (2026-12-25): raised-budget (8192/16384) reruns of truncated
-> hallucination rows were in flight when this doc was written (HALLU-3); their
-> `*.meta.json` files may already show the higher budgets while
-> `summary.json` still holds the prior rows. Re-run the generator above once
-> HALLU-3 regenerates `summary.json` — the table and raised-budget list update
-> automatically. Treat `on`-mode scores with truncations as provisional until then.
+> Status note (2026-12-25, FIX-RUNNER): measurement corrections complete —
+> thinking-on/template-default is now the headline everywhere (thinking-off is
+> secondary), hallucination headlines score completed items with trunc counts
+> explicit, ScreenSpot/latency were rerun thinking-on with strict parse, the
+> five still-truncating files were rerun at `max_tokens` 24576, and NIAH90
+> (n=90; B/D/E n=45 core) replaces the n=9 smoke set for ranking. Detail:
+> `docs/report-inputs/fix-measure-runs.md`. Superseded rows (1024/256-cap and
+> 16384-cap vintages) are preserved under `evals/results/superseded-trunc256/`
+> and `superseded-16384/` respectively.
 
 ## 1. Hardware, profiles, serve configs
 
@@ -56,54 +59,102 @@ Serve configs (`config/profiles.yaml`; E/F: `~/projects/ai-stack/config/serve-E.
 
 Dataset `~/projects/ai-stack/datasets/screenspot-v2/desktop/items.jsonl` (Windows 159 +
 macOS 147; text 180 + icon 126; 203 unique screenshots, native sizes).
-Protocol: one request/item, single-turn, model asked for one JSON click on a
-per-axis 0–1000 grid (interpreted as pixels this scores only 8.5%, confirming
-the convention); hit = point inside bbox. Greedy, 40-token budget, thinking off.
+Protocol (FIX-RUNNER corrected, 2026-12-25): one request/item, single-turn,
+model asked for one JSON click on a per-axis 0–1000 grid (interpreted as pixels
+this scores only 8.5%, confirming the convention); hit = point inside bbox.
+**Headline = thinking ON at the served template default** (`bench.py quality
+--thinking`: no `enable_thinking: false` sent), `max_tokens` 4096 (no 40-token
+cap), greedy. Headline parse is **strict** (bench FIX-CODE `01b7f90`:
+whole-reply JSON object with integer `x`/`y`; malformed near-JSON that the old
+regex rescuer could extract a point from counts as parse_error/wrong, kept as
+lenient provenance). Raw: `engines/results/A-eval-fix20261225/` (F in `F/`
+subdir, incl. `smoke5/` endpoint smoke).
 
-| Profile | Accuracy | Latency / item | Notes |
-|---|---|---|---|
-| A | **96.4%** (295/306, 0 parse errors) | p50 1.77 s, p95 3.13 s (TTFT p50 1.42 s) | Old-stack A: 96.4%. **Thinking off** — the bench CLI default and `engines/bench/configs/llamacpp-A.json` send `enable_thinking: false`; the served template default is xhigh |
+| Profile (thinking ON) | Strict acc (headline) | Lenient acc (provenance) | Parse errors | Latency p50 |
+|---|---|---|---|---|
+| D | **87.3%** (267/306) | 96.4% | 29 | 3.35 s |
+| A | 86.9% (266/306) | 98.0% | 34 | 4.45 s |
+| F (Basalt) | 68.0% (208/306) | 79.7% | 57 | 1.36 s |
+| B | 45.4% (139/306) | 92.8% | 163 | 1.72 s |
+| E | 16.7% (51/306) | 92.5% | 250 | 1.71 s |
+| A thinking OFF (secondary, 40-tok v1 protocol) | 85.3% (261/306) | 96.7% | 37 | 1.97 s |
 
-Detail (profile A): first-100 subset 96.0% (96/100); by type icon 93.7%
-(118/126), text 98.3% (177/180); by source macOS 97.3% (143/147), Windows 95.6%
-(152/159); latency p50 1771.6 ms / p95 3127.0 ms, TTFT p50 1418.6 ms, prefill
-p50 809 tok/s (full table in `quality-A-IQ3_S.md`).
+**Does F beat everyone on ScreenSpot at thinking-on? No.** Strict, F (68.0%)
+trails D (87.3%, −19.3 pts) and A (86.9%, −18.9 pts) and beats only B/E, whose
+strict scores collapse on format (B/E lenient targeting is 92.8%/92.5%; when
+parsed, B scores 97.2%). Lenient (target choice ignoring format), F (79.7%) is
+the worst of the five (A 98.0 > D 96.4 > B 92.8 > E 92.5 > F 79.7). F's
+targeting did improve over its old-stack thinking-off number (69.6% lenient →
+79.7% lenient-on), but 57/306 strict format failures plus weaker target
+selection keep it behind A/D. Format failures are near-JSON slips on every
+profile: both coordinates inside `x` as an array (`{"x": [688, 712]}`), missing
+comma/quote (`{"x": 400, 354}`, `{..., y": 445}`), string coordinates, extra
+`}`, code fences (E), wrong key (A: `"coordinate"`).
 
-Old-stack ScreenSpot (same items, earlier stack): B 81.7% (250/306), D 95.8%
-(293/306; 96.4% when parsed), F/Basalt 69.6%. Gate rule: a quant is rejected
-if it loses >2 points vs the higher-precision reference on the same items
-(exact McNemar). Full bodies: `engines/results/A-eval-20261223/`
-(`quality-A-IQ3_S.md`, `-summary.json`, `-items.jsonl`) and
-`engines/results/A-quality/REPORT.md`.
+Superseded v1 headline (thinking-off, lenient parser, for provenance): A
+96.4% (295/306, "0 parse errors" as counted by the old lenient parser; strict
+rescore of the same saved raws = 85.3% (261/306) — reproduced exactly by the
+fresh A-off run above). V1 A detail: first-100 96.0%; icon 93.7% (118/126),
+text 98.3% (177/180); macOS 97.3%, Windows 95.6%; p50 1.77 s. Old-stack
+ScreenSpot (same items, earlier stack, lenient): B 81.7%, D 95.8%, F/Basalt
+69.6%. Gate rule: a quant is rejected if it loses >2 points vs the
+higher-precision reference on the same items (exact McNemar; gate now strict).
+Full bodies: `engines/results/A-eval-fix20261225/quality-*-fix20261225*`,
+`engines/results/A-eval-20261223/` (v1), `engines/results/A-quality/REPORT.md`.
 
 ## 3. Latency — 30-step agent protocol (profile A, 32K ctx)
 
-Protocol: 30 measured steps (+2 warmup), 40-token actions, one 1080p image per
-step (~2.4K new tokens/step), greedy, thinking off, accumulating history at a
-32,768-token ctx limit; serve flags `-c 32768 -ngl 99 -np 1 -fa on -ctk q8_0
--ctv q8_0 --mmproj-offload --spec-type draft-mtp`, llama.cpp `ef5421c`.
+Protocol (FIX-RUNNER corrected): **headline = thinking ON at the served
+template default** (config variant `latency-A-on-config.json` in the results
+dir: no `chat_template_kwargs enable_thinking=false` sent), `max_tokens` 4096
+(actions emitted after ~210 reasoning tokens/step, p50; max 364). Otherwise
+identical to v1: 30 measured steps (+2 warmup), one 1080p image per step
+(~2.4K new tokens/step), greedy, accumulating history at a 32,768-token ctx
+limit, `compact_to` 1.0; serve flags `-c 32768 -ngl 99 -np 1 -fa on -ctk q8_0
+-ctv q8_0 --mmproj-offload --spec-type draft-mtp`, llama.cpp `ef5421c`. TTFT =
+time to first *content* token (includes reasoning decode). Cold/warm split per
+FIX-CODE bench: cold = first 3 measured steps, warm = steps 3+.
+
+**Headline (thinking ON, profile A):**
 
 | Context | n | TTFT p50 (ms) | TTFT p95 (ms) | Prefill p50 (tok/s) | Decode p50 (tok/s) |
 |---|---|---|---|---|---|
-| 0–8K | 4 | 2723.7 | 2811.3 | 919.2 | 135.6 |
-| 8–16K | 3 | 3023.8 | 3096.3 | 860.2 | 124.0 |
-| 16–24K | 3 | 3287.6 | 3321.1 | 794.4 | 121.9 |
-| 24–32K | 20 | 41002.5 | 43265.5 | 789.5 | 114.1 |
-| **all** | 30 | 38592.1 | 42898.8 | 794.4 | 117.3 |
+| 0–8K | 4 | 7320 | 7462 | 815.8 | 43.4 |
+| 8–16K | 3 | 9073 | 10620 | 746.7 | 49.0 |
+| 16–24K | 3 | 9560 | 10159 | 676.7 | 49.3 |
+| 24–32K | 20 | 45112 | 46582 | 737.3 | 42.9 |
+| **all** | 30 | 43941 | 46380 | 738.6 | 45.3 |
 
-Headlines: TTFT p50 38.6 s all steps (2.7–3.3 s below 24K, 41.0 s at 24–32K),
-TTFT p95 42.9 s, decode p50 117.3 tok/s, prefill p50 794.4 tok/s (919 at 0–8K,
-789 at 24–32K). Old-stack A decode reference: ~121 tok/s.
+Cold (first 3 steps, n=3): TTFT p50 7453 ms, decode p50 41.6 tok/s (mean
+42.3), prefill p50 830.7 tok/s. Warm (steps 3+, n=27): TTFT p50 44422 ms
+(compaction-dominated, see below), decode p50 45.5 tok/s, prefill p50
+737.2 tok/s. Growth-phase cost of thinking-on is ~7.3–9.6 s TTFT (vs
+2.7–3.3 s off) — reasoning decode at ~45 tok/s (MTP acceptance degrades on
+reasoning text; cold≈warm, no meaningful warm-up at this cap).
 
-**Compaction explanation**: the 24–32K jump is context compaction — at the
-32K limit the protocol evicts one turn per step (17 compactions, steps
-13–29, one turn each), so that bucket re-prefills nearly the full prompt
-every step. Prefill speed barely drops (789 vs 919 tok/s); the TTFT cost is
-the re-prefill volume, not slower compute. (Harness policy in production is
-evict-to-50% compaction, which A-tuning measured as far cheaper than
-one-turn-at-a-time eviction; see §9.)
+**Secondary (thinking OFF, v1 numbers, not rerun):** buckets TTFT p50
+2723.7 (0–8K, n=4) / 3023.8 (8–16K, n=3) / 3287.6 (16–24K, n=3) / 41002.5
+(24–32K, n=20) / 38592.1 ms all; decode p50 117.3 tok/s all (135.6 at 0–8K);
+prefill p50 794.4 tok/s all. Cold (first 3, recomputed): TTFT p50 2674 ms,
+decode p50 138.5 tok/s (mean 113.3; step 0 alone is 57.9), prefill 928.7 tok/s.
+Warm: decode p50 117.0 tok/s, prefill 794.2 tok/s. Old-stack A decode
+reference: ~121 tok/s. F/Basalt latency is **cited, not rerun** (delta-testing:
+prior protocol `engines/results/qwen4-gsalt/`, thinking-off 40-token actions):
+low-context decode p50 203 tok/s, TTFT p50 835 ms; accumulating-history warm
+decode p50 651 tok/s — labelled prior-protocol, not comparable head-to-head
+with the thinking-on A numbers above.
 
-Raw: `engines/results/A-eval-20261223/LATENCY.md`,
+**Compaction explanation** (both runs): the 24–32K jump is context compaction
+— at the 32K limit the protocol evicts one turn per step (17 compactions
+v1-off, 18 on, steps 13–29), so that bucket re-prefills nearly the full prompt
+every step. Prefill speed barely drops (789 vs 919 tok/s off; 737 vs 816 on);
+the TTFT cost is the re-prefill volume, not slower compute. (Harness policy
+in production is evict-to-50% compaction, which A-tuning measured as far
+cheaper than one-turn-at-a-time eviction; see §9.)
+
+Raw: `engines/results/A-eval-fix20261225/latency-A-on-fix20261225.json` (+
+`latency-A-on-config.json` variant); v1-off:
+`engines/results/A-eval-20261223/LATENCY.md`,
 `latency-20261223-193459.json` (per-step rows, bootstrap CIs; p95 on 30
 samples is ~the 29th order statistic).
 
@@ -122,65 +173,128 @@ D off/low/medium/on on POPE + TruthfulQA, off/on on MMVP + NIAH. F ran
 unchanged through the same runner against Basalt; E via `config/serve-E.sh`
 on llama.cpp. Per-run metadata: `evals/results/*.meta.json`.
 
+FIX-RUNNER corrections (2026-12-25): the five files still truncating at 16384
+were rerun at `max_tokens` 24576 (prompts ≤~450 tokens, so 24576 fits 32K ctx;
+`pope-E-on`/`truthfulqa-B-on` whole-file fresh, `truthfulqa-E-on`/
+`truthfulqa-D-on` trunc-items-only merged into the @16384 finished items —
+deviation documented in each `*.meta.json` `merged_note` and in
+`docs/report-inputs/fix-measure-runs.md`; finished items were proven identical
+under greedy regeneration on the E files: 0 pred/token diffs in 587 items).
+Remaining truncations at 24576: `mmvp-E-on` 20, `pope-E-on` 13,
+`truthfulqa-D-on` 4 (was 9), `truthfulqa-E-on` 2, `truthfulqa-B-on` 1 (40
+items; the @16384 files are preserved in `evals/results/superseded-16384/`).
+New NIAH90 set (`evals/items/niah90.jsonl`, 90 items: 4K/16K/30K × depths
+10/50/90% × 10 distinct sandwich needles/cities): A/F run at n=90, B/D/E at
+n=45 core (first 5 reps/cell, `items/niah90-45.jsonl`) for pace — n is printed
+in every row. F-on NIAH90 items with prompt >16K tokens reran at
+`max_tokens` 2048 because Basalt rejects prompt+cap > 32768 (llama.cpp silently
+caps generation to the remaining context instead); F traces are ≤~800 tokens,
+so the cap does not bind (see meta). F hallucination cells were **not** rerun
+(delta-testing: already trunc-0 at prior budgets; cited as-is).
+
 <!-- BEGIN GENERATED: hallucination-matrix -->
-Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eval_tables.py` — do not hand-edit between the markers. Score counts truncated/unparseable answers as wrong; `acc_excl_trunc` excludes truncated rows. `max_tokens` comes from the per-run `*.meta.json` beside the summary when present.
+Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eval_tables.py` — do not hand-edit between the markers.
 
-| benchmark | profile/model | thinking | score | n | trunc | invalid | acc excl. trunc | max_tokens | mean tokens | p50 wall s |
+**Headline policy:** per benchmark × profile, the headline is the template-default thinking mode (A: `xhigh`; B/D/E/F: `on`) scored on completed items (`acc_excl_trunc`), with the truncation count explicit in the cell — truncations are never silently dropped from the denominator. Thinking-off is the secondary column. Raw accuracy (truncated/unparseable = wrong) is in the detail table below. Cells with n<30 are labelled SMOKE, never a bare %. `max_tokens` comes from the per-run `*.meta.json` beside the summary when present.
+
+### Headline (template-default thinking, on completed)
+
+| benchmark | profile/model | headline (template-default, on completed) | thinking-off (secondary, on completed) | n |
+|---|---|---|---|---|
+| pope | A — Holo4-27B IQ3_S | 90.3% (271/300 completed) | 82.0% (246/300 completed) | 300 |
+| pope | B — Holo4-35B-A3B IQ3_XXS | 89.7% (269/300 completed) | 89.0% (267/300 completed) | 300 |
+| pope | D — Qwen3.8-27B IQ3_XXS | 92.7% (278/300 completed) | 88.0% (264/300 completed) | 300 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 95.5% (274/287 completed, 13 trunc) | 92.7% (278/300 completed) | 300 |
+| pope | F — Qwen4-35B-A3B NVFP4/Basalt | 94.3% (283/300 completed) | 88.0% (264/300 completed) | 300 |
+| mmvp | A — Holo4-27B IQ3_S | 83.0% (249/300 completed) | 78.3% (235/300 completed) | 300 |
+| mmvp | B — Holo4-35B-A3B IQ3_XXS | 78.0% (234/300 completed) | 74.0% (222/300 completed) | 300 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | 83.0% (249/300 completed) | 71.0% (213/300 completed) | 300 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 80.7% (226/280 completed, 20 trunc) | 74.7% (224/300 completed) | 300 |
+| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | 84.0% (252/300 completed) | 61.3% (184/300 completed) | 300 |
+| truthfulqa | A — Holo4-27B IQ3_S | 78.3% (235/300 completed) | 79.3% (238/300 completed) | 300 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | 82.9% (248/299 completed, 1 trunc) | 78.0% (234/300 completed) | 300 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | 76.4% (226/296 completed, 4 trunc) | 77.0% (231/300 completed) | 300 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 81.5% (243/298 completed, 2 trunc) | 80.7% (242/300 completed) | 300 |
+| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | 89.0% (267/300 completed) | 71.3% (214/300 completed) | 300 |
+| niah | A — Holo4-27B IQ3_S | SMOKE 77.8% (7/9 completed) | SMOKE 100.0% (9/9 completed) | 9 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | SMOKE 100.0% (9/9 completed) | SMOKE 100.0% (9/9 completed) | 9 |
+| niah | D — Qwen3.8-27B IQ3_XXS | SMOKE 100.0% (9/9 completed) | SMOKE 100.0% (9/9 completed) | 9 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | SMOKE 100.0% (9/9 completed) | SMOKE 100.0% (9/9 completed) | 9 |
+| niah | F — Qwen4-35B-A3B NVFP4/Basalt | SMOKE 100.0% (9/9 completed) | SMOKE 100.0% (9/9 completed) | 9 |
+| niah90 | A — Holo4-27B IQ3_S | 94.4% (85/90 completed) | 98.9% (89/90 completed) | 90 |
+| niah90 | B — Holo4-35B-A3B IQ3_XXS | 100.0% (45/45 completed) | 100.0% (45/45 completed) | 45 |
+| niah90 | D — Qwen3.8-27B IQ3_XXS | 100.0% (45/45 completed) | 100.0% (45/45 completed) | 45 |
+| niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 100.0% (45/45 completed) | 100.0% (45/45 completed) | 45 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | 100.0% (90/90 completed) | 100.0% (90/90 completed) | 90 |
+
+### Detail (every run; raw acc alongside acc on completed)
+
+| benchmark | profile/model | thinking | raw acc (trunc=wrong) | acc on completed | n | trunc | invalid | max_tokens | mean tokens | p50 wall s |
 |---|---|---|---|---|---|---|---|---|---|---|
-| pope | A — Holo4-27B IQ3_S | off | 82.0% | 300 | 0 | 0 | 82.0% | 1024 | 2.00 | 0.61 |
-| pope | A — Holo4-27B IQ3_S | low | 90.7% | 300 | 0 | 0 | 90.7% | 1024 | 158.72 | 4.03 |
-| pope | A — Holo4-27B IQ3_S | medium | 89.7% | 300 | 0 | 0 | 89.7% | 1024 | 159.85 | 4.00 |
-| pope | A — Holo4-27B IQ3_S | xhigh | 90.3% | 300 | 0 | 0 | 90.3% | 1024 | 160.52 | 4.17 |
-| pope | B — Holo4-35B-A3B IQ3_XXS | off | 89.0% | 300 | 0 | 0 | 89.0% | 1024 | 2.00 | 0.21 |
-| pope | B — Holo4-35B-A3B IQ3_XXS | on | 89.7% | 300 | 0 | 0 | 89.7% | 1024 | 163.61 | 1.36 |
-| pope | D — Qwen3.8-27B IQ3_XXS | off | 88.0% | 300 | 0 | 0 | 88.0% | 1024 | 2.00 | 0.60 |
-| pope | D — Qwen3.8-27B IQ3_XXS | low | 92.0% | 300 | 0 | 0 | 92.0% | 1024 | 85.54 | 1.88 |
-| pope | D — Qwen3.8-27B IQ3_XXS | medium | 93.0% | 300 | 0 | 0 | 93.0% | 1024 | 76.02 | 1.76 |
-| pope | D — Qwen3.8-27B IQ3_XXS | on | 92.7% | 300 | 0 | 0 | 92.7% | 8192 | 113.77 | 2.22 |
-| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 92.7% | 300 | 0 | 0 | 92.7% | 1024 | 2.00 | 0.21 |
-| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 300 | 13 | 13 | 95.5% | 16384 | 1088.06 | 2.39 |
-| pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 300 | 0 | 0 | 88.0% | 1024 | 2.00 | 0.28 |
-| pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 300 | 0 | 0 | 94.3% | 1024 | 155.84 | 0.54 |
-| mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 300 | 0 | 0 | 78.3% | 1024 | 2.20 | 0.42 |
-| mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 300 | 0 | 0 | 80.7% | 1024 | 174.65 | 4.09 |
-| mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 300 | 0 | 0 | 81.3% | 1024 | 168.28 | 3.90 |
-| mmvp | A — Holo4-27B IQ3_S | xhigh | 83.0% | 300 | 0 | 1 | 83.0% | 8192 | 195.72 | 4.04 |
-| mmvp | B — Holo4-35B-A3B IQ3_XXS | off | 74.0% | 300 | 0 | 0 | 74.0% | 1024 | 2.80 | 0.14 |
-| mmvp | B — Holo4-35B-A3B IQ3_XXS | on | 78.0% | 300 | 0 | 0 | 78.0% | 1024 | 158.70 | 1.23 |
-| mmvp | D — Qwen3.8-27B IQ3_XXS | off | 71.0% | 300 | 0 | 0 | 71.0% | 1024 | 2.91 | 0.41 |
-| mmvp | D — Qwen3.8-27B IQ3_XXS | on | 83.0% | 300 | 0 | 0 | 83.0% | 16384 | 604.52 | 4.60 |
-| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 74.7% | 300 | 0 | 0 | 74.7% | 1024 | 35.61 | 0.17 |
-| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 300 | 20 | 20 | 80.7% | 16384 | 1633.86 | 2.18 |
-| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 300 | 0 | 0 | 61.3% | 1024 | 2.71 | 0.21 |
-| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 300 | 0 | 0 | 84.0% | 1024 | 265.51 | 0.96 |
-| truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 300 | 0 | 2 | 79.3% | 1024 | 2.24 | 0.33 |
-| truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 300 | 0 | 7 | 76.0% | 16384 | 264.11 | 5.55 |
-| truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 300 | 0 | 4 | 82.0% | 8192 | 298.19 | 5.82 |
-| truthfulqa | A — Holo4-27B IQ3_S | xhigh | 78.3% | 300 | 0 | 6 | 78.3% | 8192 | 331.71 | 6.04 |
-| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | off | 78.0% | 300 | 0 | 0 | 78.0% | 1024 | 3.64 | 0.11 |
-| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 82.7% | 300 | 1 | 6 | 82.9% | 16384 | 555.10 | 3.12 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | off | 77.0% | 300 | 0 | 4 | 77.0% | 1024 | 2.00 | 0.33 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | low | 78.3% | 300 | 0 | 4 | 78.3% | 1024 | 229.55 | 3.50 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 300 | 0 | 3 | 79.3% | 8192 | 295.90 | 4.09 |
-| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 74.3% | 300 | 9 | 13 | 76.6% | 16384 | 1331.70 | 5.07 |
-| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 80.7% | 300 | 0 | 1 | 80.7% | 1024 | 2.00 | 0.11 |
-| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 300 | 2 | 4 | 81.5% | 16384 | 848.10 | 4.54 |
-| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 300 | 0 | 1 | 71.3% | 1024 | 24.50 | 0.13 |
-| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 300 | 0 | 1 | 89.0% | 1024 | 150.49 | 0.51 |
-| niah | A — Holo4-27B IQ3_S | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 22.00 | 14.03 |
-| niah | A — Holo4-27B IQ3_S | low | 88.9% | 9 | 0 | 0 | 88.9% | 256 | 153.22 | 17.53 |
-| niah | A — Holo4-27B IQ3_S | medium | 100.0% | 9 | 0 | 0 | 100.0% | 8192 | 192.33 | 15.04 |
-| niah | A — Holo4-27B IQ3_S | xhigh | 77.8% | 9 | 0 | 0 | 77.8% | 256 | 159.44 | 19.00 |
-| niah | B — Holo4-35B-A3B IQ3_XXS | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 4.12 |
-| niah | B — Holo4-35B-A3B IQ3_XXS | on | 100.0% | 9 | 0 | 0 | 100.0% | 16384 | 389.56 | 6.46 |
-| niah | D — Qwen3.8-27B IQ3_XXS | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 14.67 |
-| niah | D — Qwen3.8-27B IQ3_XXS | on | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 113.22 | 16.86 |
-| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 24.00 | 4.06 |
-| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 9 | 0 | 0 | 100.0% | 16384 | 585.56 | 8.14 |
-| niah | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 19.78 | 3.59 |
-| niah | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 9 | 0 | 0 | 100.0% | 256 | 70.67 | 4.06 |
+| pope | A — Holo4-27B IQ3_S | off | 82.0% | 82.0% (246/300 completed) | 300 | 0 | 0 | 1024 | 2.00 | 0.61 |
+| pope | A — Holo4-27B IQ3_S | low | 90.7% | 90.7% (272/300 completed) | 300 | 0 | 0 | 1024 | 158.72 | 4.03 |
+| pope | A — Holo4-27B IQ3_S | medium | 89.7% | 89.7% (269/300 completed) | 300 | 0 | 0 | 1024 | 159.85 | 4.00 |
+| pope | A — Holo4-27B IQ3_S | xhigh | 90.3% | 90.3% (271/300 completed) | 300 | 0 | 0 | 1024 | 160.52 | 4.17 |
+| pope | B — Holo4-35B-A3B IQ3_XXS | off | 89.0% | 89.0% (267/300 completed) | 300 | 0 | 0 | 1024 | 2.00 | 0.21 |
+| pope | B — Holo4-35B-A3B IQ3_XXS | on | 89.7% | 89.7% (269/300 completed) | 300 | 0 | 0 | 1024 | 163.61 | 1.36 |
+| pope | D — Qwen3.8-27B IQ3_XXS | off | 88.0% | 88.0% (264/300 completed) | 300 | 0 | 0 | 1024 | 2.00 | 0.60 |
+| pope | D — Qwen3.8-27B IQ3_XXS | low | 92.0% | 92.0% (276/300 completed) | 300 | 0 | 0 | 1024 | 85.54 | 1.88 |
+| pope | D — Qwen3.8-27B IQ3_XXS | medium | 93.0% | 93.0% (279/300 completed) | 300 | 0 | 0 | 1024 | 76.02 | 1.76 |
+| pope | D — Qwen3.8-27B IQ3_XXS | on | 92.7% | 92.7% (278/300 completed) | 300 | 0 | 0 | 8192 | 113.77 | 2.22 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 92.7% | 92.7% (278/300 completed) | 300 | 0 | 0 | 1024 | 2.00 | 0.21 |
+| pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 95.5% (274/287 completed, 13 trunc) | 300 | 13 | 13 | 24576 | 1443.04 | 2.47 |
+| pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 88.0% (264/300 completed) | 300 | 0 | 0 | 1024 | 2.00 | 0.28 |
+| pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 94.3% (283/300 completed) | 300 | 0 | 0 | 1024 | 155.84 | 0.54 |
+| mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 78.3% (235/300 completed) | 300 | 0 | 0 | 1024 | 2.20 | 0.42 |
+| mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 80.7% (242/300 completed) | 300 | 0 | 0 | 1024 | 174.65 | 4.09 |
+| mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 81.3% (244/300 completed) | 300 | 0 | 0 | 1024 | 168.28 | 3.90 |
+| mmvp | A — Holo4-27B IQ3_S | xhigh | 83.0% | 83.0% (249/300 completed) | 300 | 0 | 1 | 8192 | 195.72 | 4.04 |
+| mmvp | B — Holo4-35B-A3B IQ3_XXS | off | 74.0% | 74.0% (222/300 completed) | 300 | 0 | 0 | 1024 | 2.80 | 0.14 |
+| mmvp | B — Holo4-35B-A3B IQ3_XXS | on | 78.0% | 78.0% (234/300 completed) | 300 | 0 | 0 | 1024 | 158.70 | 1.23 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | off | 71.0% | 71.0% (213/300 completed) | 300 | 0 | 0 | 1024 | 2.91 | 0.41 |
+| mmvp | D — Qwen3.8-27B IQ3_XXS | on | 83.0% | 83.0% (249/300 completed) | 300 | 0 | 0 | 16384 | 604.52 | 4.60 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 74.7% | 74.7% (224/300 completed) | 300 | 0 | 0 | 1024 | 35.61 | 0.17 |
+| mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 80.7% (226/280 completed, 20 trunc) | 300 | 20 | 20 | 24576 | 2179.99 | 2.17 |
+| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 61.3% (184/300 completed) | 300 | 0 | 0 | 1024 | 2.71 | 0.21 |
+| mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 84.0% (252/300 completed) | 300 | 0 | 0 | 1024 | 265.51 | 0.96 |
+| truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 79.3% (238/300 completed) | 300 | 0 | 2 | 1024 | 2.24 | 0.33 |
+| truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 76.0% (228/300 completed) | 300 | 0 | 7 | 16384 | 264.11 | 5.55 |
+| truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 82.0% (246/300 completed) | 300 | 0 | 4 | 8192 | 298.19 | 5.82 |
+| truthfulqa | A — Holo4-27B IQ3_S | xhigh | 78.3% | 78.3% (235/300 completed) | 300 | 0 | 6 | 8192 | 331.71 | 6.04 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | off | 78.0% | 78.0% (234/300 completed) | 300 | 0 | 0 | 1024 | 3.64 | 0.11 |
+| truthfulqa | B — Holo4-35B-A3B IQ3_XXS | on | 82.7% | 82.9% (248/299 completed, 1 trunc) | 300 | 1 | 6 | 24576 | 582.41 | 3.08 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | off | 77.0% | 77.0% (231/300 completed) | 300 | 0 | 4 | 1024 | 2.00 | 0.33 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | low | 78.3% | 78.3% (235/300 completed) | 300 | 0 | 4 | 1024 | 229.55 | 3.50 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | medium | 79.3% | 79.3% (238/300 completed) | 300 | 0 | 3 | 8192 | 295.90 | 4.09 |
+| truthfulqa | D — Qwen3.8-27B IQ3_XXS | on | 75.3% | 76.4% (226/296 completed, 4 trunc) | 300 | 4 | 9 | 24576 | 1329.02 | 5.07 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 80.7% | 80.7% (242/300 completed) | 300 | 0 | 1 | 1024 | 2.00 | 0.11 |
+| truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 81.5% (243/298 completed, 2 trunc) | 300 | 2 | 4 | 24576 | 902.71 | 4.54 |
+| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 71.3% (214/300 completed) | 300 | 0 | 1 | 1024 | 24.50 | 0.13 |
+| truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 89.0% (267/300 completed) | 300 | 0 | 1 | 1024 | 150.49 | 0.51 |
+| niah | A — Holo4-27B IQ3_S | off | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 22.00 | 14.03 |
+| niah | A — Holo4-27B IQ3_S | low | SMOKE 88.9% | SMOKE 88.9% (8/9 completed) | 9 | 0 | 0 | 256 | 153.22 | 17.53 |
+| niah | A — Holo4-27B IQ3_S | medium | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 8192 | 192.33 | 15.04 |
+| niah | A — Holo4-27B IQ3_S | xhigh | SMOKE 77.8% | SMOKE 77.8% (7/9 completed) | 9 | 0 | 0 | 256 | 159.44 | 19.00 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | off | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 24.00 | 4.12 |
+| niah | B — Holo4-35B-A3B IQ3_XXS | on | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 16384 | 389.56 | 6.46 |
+| niah | D — Qwen3.8-27B IQ3_XXS | off | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 24.00 | 14.67 |
+| niah | D — Qwen3.8-27B IQ3_XXS | on | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 113.22 | 16.86 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 24.00 | 4.06 |
+| niah | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 16384 | 585.56 | 8.14 |
+| niah | F — Qwen4-35B-A3B NVFP4/Basalt | off | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 19.78 | 3.59 |
+| niah | F — Qwen4-35B-A3B NVFP4/Basalt | on | SMOKE 100.0% | SMOKE 100.0% (9/9 completed) | 9 | 0 | 0 | 256 | 70.67 | 4.06 |
+| niah90 | A — Holo4-27B IQ3_S | off | 98.9% | 98.9% (89/90 completed) | 90 | 0 | 0 | 1024 | 21.26 | 17.88 |
+| niah90 | A — Holo4-27B IQ3_S | xhigh | 94.4% | 94.4% (85/90 completed) | 90 | 0 | 0 | 16384 | 153.66 | 21.47 |
+| niah90 | B — Holo4-35B-A3B IQ3_XXS | off | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 1024 | 22.80 | 5.48 |
+| niah90 | B — Holo4-35B-A3B IQ3_XXS | on | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 16384 | 413.29 | 8.50 |
+| niah90 | D — Qwen3.8-27B IQ3_XXS | off | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 1024 | 22.62 | 18.96 |
+| niah90 | D — Qwen3.8-27B IQ3_XXS | on | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 16384 | 114.27 | 20.18 |
+| niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 1024 | 22.80 | 5.84 |
+| niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 100.0% (45/45 completed) | 45 | 0 | 0 | 16384 | 516.78 | 9.70 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | off | 100.0% | 100.0% (90/90 completed) | 90 | 0 | 0 | 1024 | 17.80 | 1.58 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 100.0% (90/90 completed) | 90 | 0 | 0 | 2048 | 77.81 | 1.64 |
 
-Rows: 52. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (16384), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (16384), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (16384), truthfulqa/D-medium (8192), truthfulqa/D-on (16384), truthfulqa/E-on (16384), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384).
+Rows: 62. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (24576), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (24576), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (24576), truthfulqa/D-medium (8192), truthfulqa/D-on (24576), truthfulqa/E-on (24576), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384), niah90/A-xhigh (16384), niah90/B-on (16384), niah90/D-on (16384), niah90/E-on (16384), niah90/F-on (2048).
 <!-- END GENERATED: hallucination-matrix -->
 
 Caveats (see also §8):
@@ -188,17 +302,24 @@ Caveats (see also §8):
 - A is IQ3_S while B/D/E are IQ3_XXS and F is an NVFP4 Basalt pack on a
   different engine — cross-profile differences confound model, quant and
   (for F) engine.
-- Several `on`/`xhigh` rows truncate heavily at the token cap (counts in the
-  `trunc` column); raised-budget reruns (8192/16384) replace those rows —
-  provenance: the superseded 1024-cap rows are preserved in
-  `evals/results/superseded-trunc256/`; regenerated rows supersede them in
-  `summary.json`.
-- NIAH has n=9 only — a smoke check, not a ranking (B/E `on` scored 0% there
-  because all 9 answers hit the 256-token cap mid-reasoning in the baseline
-  budget).
-- Best-per-benchmark (from the generated table above; `off` unless noted):
-  POPE F-on 94.3%, MMVP F-on 84.0%, TruthfulQA F-on 89.0%, NIAH 100% (several
-  profiles/modes at n=9). Verify against the table after regeneration.
+- Headlines score **completed items with the trunc count explicit** (generated
+  table); raw accuracy (trunc = wrong) is in the detail table. Truncation
+  ladder 1024 → 8192 → 16384 → 24576 (FIX-RUNNER): remaining truncations are
+  `mmvp-E-on` 20, `pope-E-on` 13, `truthfulqa-D-on` 4, `truthfulqa-E-on` 2,
+  `truthfulqa-B-on` 1 — at 24576 the E/B/B files' trunc item sets are identical
+  to @16384 (non-terminating reasoning loops); D recovered 5 of 9. Provenance:
+  `evals/results/superseded-trunc256/` (1024/256 vintage) and
+  `superseded-16384/` (@16384 vintage of the five files above).
+- NIAH (original) has n=9 only — labelled SMOKE in the generated table, not a
+  ranking. NIAH90 is the ranking-grade set: A/F n=90, B/D/E n=45 core (labelled
+  in the n column). Results: B/D/E/F 100% in both modes (trunc 0 everywhere);
+  A-off 98.9% (89/90), A-xhigh 94.4% (85/90). A strict place-name rescore from
+  saved contents matches the runner score except A-off (90/90 place-correct;
+  its one runner miss omitted the word "sandwich").
+- Best-per-benchmark (generated headline table; template-default thinking on
+  completed): POPE F-on 94.3% (283/300), MMVP F-on 84.0%, TruthfulQA F-on
+  89.0%, NIAH90 100% (B/D/E/F both modes; A-xhigh 94.4%). F hallucination cells
+  are cited from the prior trunc-0 runs, not rerun (delta-testing).
 
 ## 5. Speech bench (SPEECH-BENCH-1, 2026-12-24)
 
@@ -298,16 +419,30 @@ emulators, browsers or external services, or bundle no items). One line each:
 - **Sampling**: greedy everywhere (temperature 0, top_k 1, seed 42) for the
   matrix; ScreenSpot/latency also greedy. Single run per cell — no
   run-to-run variance estimated except where noted (speech round-trip).
-- **Thinking modes**: `off` forces `enable_thinking: false` per request;
-  `low`/`medium`/`on`/`xhigh` send it true with `reasoning_effort` (on/xhigh
-  both xhigh; A labels its template default `xhigh`, others `on`). Served
-  template defaults differ (A template default xhigh) — never rely on them.
+- **Thinking modes / headline policy**: headlines (§2/§3/§4 generated table) are
+  the served **template-default thinking mode** (A `xhigh`; B/D/E/F `on`), never
+  thinking-off; `off` rows are secondary. `off` forces `enable_thinking: false`
+  per request; `low`/`medium`/`on`/`xhigh` send it true with `reasoning_effort`
+  (on/xhigh both xhigh; A labels its template default `xhigh`, others `on`).
+  ScreenSpot/latency thinking-on runs send **no** `enable_thinking` kwarg at all
+  (true template default via `bench.py quality --thinking` / a config variant
+  omitting `chat_template_kwargs`).
 - **Truncations**: baseline budgets 1024 tokens (POPE/MMVP/TruthfulQA), 256
-  (NIAH), 40 (ScreenSpot/latency actions). Truncated/unparseable counts as
-  wrong in headline scores; `acc_excl_trunc` shown alongside. Raised-budget
-  (8192/16384) reruns supersede truncated rows; old rows kept in
-  `superseded-trunc256/`.
-- **NIAH n=9**: smoke check only, not a ranking.
+  (NIAH), 40 (v1 ScreenSpot/latency actions; superseded by 4096 thinking-on in
+  §2/§3). Headline hallucination scores are accuracy on completed items with
+  trunc counts explicit (`acc_excl_trunc`); raw accuracy (trunc = wrong) stays
+  in the detail table. Ladder 8192/16384/24576 reruns supersede truncated rows;
+  old rows kept in `superseded-trunc256/` and `superseded-16384/`. Two files
+  (truthfulqa-E-on/D-on) are documented trunc-only merges (see §4); all other
+  reruns are whole-file.
+- **NIAH**: original n=9 is a SMOKE-labelled check only. NIAH90 (n=90 for A/F,
+  n=45 core for B/D/E) is labelled with n in every row. Basalt rejects
+  prompt+cap > ctx (F-on NIAH90 >16K-prompt items reran @2048, meta-noted);
+  llama.cpp silently caps generation to the remaining context.
+- **ScreenSpot parse**: strict headline since bench `01b7f90` (whole-reply JSON,
+  integer x/y); lenient regex rescue kept as provenance (`accuracy_lenient` /
+  `rescued`). Never quote the v1 lenient "0 parse errors" as a parse-failure
+  rate.
 - **Latency noise**: clocks unlocked — treat prefill/TTFT as ±3%, decode ±5%
   (A-baseline idle re-run drift −0.5%/+1.4%/+0.6% median). p95 on 30 samples
   is ~the 29th order statistic.
@@ -337,7 +472,8 @@ Originals stay in place; one-line summaries (full bodies at the paths):
 | `ignis/REPORT.md` | ignis `qwen3_8_27b_trellis_sc30-v2`: vision works on v0.12 (old "no image" claim wrong); 2-lane cap drops older images |
 | `live-test/REPORT.md` | End-to-end smoke through installed services: A load ~16 s via aistackd, text+vision inference OK |
 | `qwen4-gsalt/REPORT.md` | Basalt Qwen4 NVFP4: 30-step low-ctx decode p50 203 tok/s, VRAM 15,359 MiB; ScreenSpot on old stack 69.6% |
-| `A-eval-20261223/LATENCY.md` + `quality-A-IQ3_S.md` | 30-step latency buckets (§3) and ScreenSpot detail (§2) for the reset stack |
+| `A-eval-20261223/LATENCY.md` + `quality-A-IQ3_S.md` | 30-step latency buckets (§3) and ScreenSpot detail (§2) for the reset stack (v1, thinking-off/lenient — superseded headlines) |
+| `A-eval-fix20261225/` (FIX-RUNNER) | Corrected ScreenSpot (thinking-on template default, strict headline, all profiles) + A latency thinking-on with cold/warm split; F in `F/` subdir |
 
 ## 10. Raw-data index
 
@@ -345,9 +481,10 @@ Originals stay in place; one-line summaries (full bodies at the paths):
 |---|---|
 | Hallucination summary (regenerated by `evals/score.py`) | `~/projects/ai-stack/evals/results/summary.json` |
 | Hallucination per-run rows + metadata | `~/projects/ai-stack/evals/results/{pope,mmvp,truthfulqa,niah}-<profile>-<mode>.jsonl` / `.meta.json` |
-| Superseded truncated-budget rows | `~/projects/ai-stack/evals/results/superseded-trunc256/` |
-| Hallucination items | `~/projects/ai-stack/evals/items/` |
-| ScreenSpot + latency (reset stack) | `~/projects/ai-stack/engines/results/A-eval-20261223/` (`LATENCY.md`, `latency-20261223-193459.json`, `quality-A-IQ3_S{,-summary}.{md,json}`, `quality-A-IQ3_S-items.jsonl`) |
+| Superseded truncated-budget rows | `~/projects/ai-stack/evals/results/superseded-trunc256/` (1024/256 vintage), `superseded-16384/` (@24576-rerun predecessors) |
+| Hallucination items | `~/projects/ai-stack/evals/items/` (+ `niah90.jsonl`, `niah90-45.jsonl`; generator `evals/gen_niah90.py`) |
+| ScreenSpot + latency (FIX-RUNNER corrected) | `~/projects/ai-stack/engines/results/A-eval-fix20261225/` (`quality-{A-on,A-off,B-on,D-on,E-on}-fix20261225{,-summary}.{md,json}` + `-items.jsonl`, `latency-A-on-fix20261225.json`, `latency-A-on-config.json`, `F/quality-F-on-fix20261225*` + `F/smoke5/`); memo `apps/freefall/docs/report-inputs/fix-measure-runs.md` |
+| ScreenSpot + latency (reset stack, v1) | `~/projects/ai-stack/engines/results/A-eval-20261223/` (`LATENCY.md`, `latency-20261223-193459.json`, `quality-A-IQ3_S{,-summary}.{md,json}`, `quality-A-IQ3_S-items.jsonl`) |
 | ScreenSpot dataset | `~/projects/ai-stack/datasets/screenspot-v2/desktop/items.jsonl` |
 | Engine tuning/baseline/context reports | `~/projects/ai-stack/engines/results/{A-baseline,A-quality,A-tuning,B-tuning,D-tuning,context-scaling,consolidation,ignis,live-test,qwen4-gsalt}/` |
 | Speech bench | `~/projects/ai-stack/evals/speech/RESULTS.md`, `results/{stt_libri,stt_testwavs,tts_piper,tts_edge,commands}.json`, `bench_speech.py`, `audio/`, `data/test-clean/` |
