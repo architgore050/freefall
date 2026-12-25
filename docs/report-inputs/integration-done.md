@@ -1,4 +1,4 @@
-# Integration done — HI implementation lanes W1–W6 into `main`
+# Integration done — HI implementation lanes W1–W7 into `main`
 
 Date: 2026-12-26 ~04:55 IST. Integrator lane. Server/GPU untouched (not started, not restarted).
 
@@ -10,8 +10,10 @@ All six requested branches appeared based on checkpoint `5b21dec`
 and worktrees clean. `checkpoint-done.md` exists at
 `docs/report-inputs/checkpoint-done.md` (left untracked, per its own design:
 it cannot contain its own commit hash). An extra branch `hi-w7-tts`
-(`8a91a4d`, TTS say/done) also exists; it was **not** in this integrator's
-merge list, so it was left unmerged (branch + worktree untouched).
+(`8a91a4d`, TTS say/done) also existed; it was initially left unmerged
+(not in the first merge list) and was then merged on direction so the
+benchmark reflects the full batch including TTS wiring — **hi-w7-tts merged**
+(see Update at the end).
 
 ## Merge order and test counts
 
@@ -26,11 +28,12 @@ each: `umask 022; PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest -p
 | 3 | `hi-w3-trust` `20e2ec8` | `8cb43c4` + fix `04fa2d5` | 124 passed |
 | 4 | `hi-w4-honesty` `a91552f` | `d3b4e91` | 135 passed |
 | 5 | `hi-w5-parser` `73810c9` | `ed9952a` | 147 passed |
-| 6 | `hi-w6-breaker` `d5664da` | `fc09093` | **153 passed** |
+| 6 | `hi-w6-breaker` `d5664da` | `fc09093` | 153 passed |
+| 7 | `hi-w7-tts` `8a91a4d` | `70addc1` | **158 passed** |
 
 Final merge HEAD: `fc09093` (this doc is committed on top of it).
-All six branch tips verified ancestors of HEAD. Worktrees
-`freefall-w1`…`freefall-w6` removed after successful merges; branches kept.
+All branch tips verified ancestors of HEAD. Worktrees
+`freefall-w1`…`freefall-w7` removed after successful merges; branches kept.
 
 ## Conflicts and decisions
 
@@ -111,12 +114,35 @@ specific/newer logic at the exact overlap point; no new features.
 
 ## Result
 
-- Final suite (main venv, after W6): **153 passed**, 0 failed.
-- HEAD (last merge): `fc09093` on `main`; this file committed on top.
+- Final suite (main venv, after W7): **158 passed**, 0 failed
+  (153 at the W6 stage, +5 W7 `test_cli_speak` tests).
+- HEAD (last merge): `70addc1` on `main`; this file committed on top.
 - Merged: `hi-w1-appnames`, `hi-w2-wait`, `hi-w3-trust`, `hi-w4-honesty`,
-  `hi-w5-parser`, `hi-w6-breaker`. Missing from merge list: none.
-- Not merged (not in scope): `hi-w7-tts` — branch/worktree left intact.
+  `hi-w5-parser`, `hi-w6-breaker`, `hi-w7-tts`. Missing: none.
 - Untracked in main tree, left as-is (other lanes' files):
   `docs/report-inputs/checkpoint-done.md`,
   `docs/report-inputs/probe-batch-evidence/`, `docs/report-inputs/probe-batch-results.md`.
 - Not deployed/restarted (server off, per instructions); no GPU touched.
+
+## Update 2026-12-26 — hi-w7-tts merged
+
+On direction from the parent session (benchmark must reflect the FULL
+merged batch including TTS wiring), `hi-w7-tts` (`8a91a4d`: speak
+say/done in `freefall run` via TTS, `--no-speak`) was merged into
+`main` as merge commit `70addc1`, after the W1–W6 record above
+(first recorded in doc commit `3465d8e`).
+
+Conflicts (2 files, both trivial compositions keeping all features):
+- `cli.py`: kept both run flags — W3 `--answer-allowed` and W7
+  `--no-speak`. W7's `_Session(speak=...)` injection (run mode speaks
+  ok say/done only; voice path stays silent here to avoid double-speech;
+  TTS failure warns and never breaks the turn) auto-merged with the
+  W3/W4 cli changes.
+- `dryrun.py`: say line keeps W7's wording (no `(not spoken)` — run
+  mode now speaks it via the TTS wrapper) + W5's `suffix_for(cmd)`.
+
+Tests: **158 passed** in the main venv after the W7 merge
+(153 + 5 new `tests/test_cli_speak.py` tests). Worktree
+`freefall-w7` removed; branch `hi-w7-tts` kept and verified ancestor
+of HEAD `70addc1`. Server/GPU still untouched — bench lane may now
+start its runs against the full W1–W7 batch.
