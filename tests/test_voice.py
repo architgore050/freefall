@@ -296,7 +296,7 @@ def test_piper_fallback_loads_lazily_and_plays_a_wav(tmp_path: Path, monkeypatch
     assert len(played) == 1 and played[0][1].endswith(".wav")
 
 
-FIXTURE = Path.home() / "ai-stack" / "speech" / "artifacts" / "edge_test_16k.wav"
+FIXTURE = Path.home() / "projects" / "ai-stack" / "speech" / "artifacts" / "edge_test_16k.wav"
 PARAKEET_WAV = voice.STT_MODEL_DIR / "test_wavs" / "0.wav"
 
 
