@@ -8,7 +8,7 @@ no recommendations. Downstream report compilation is a separate workstream.
 | Source | Contents | n |
 |---|---|---|
 | `apps/freefall/runs/*.jsonl` (session traces) | 2026-12-23T191552 … 2026-12-24T002316 | 10 files, 57 `reply` turns |
-| `~/ai-stack/logs/model-io/<run-id>/requests.jsonl` | exact chat JSON per model call + `img-*.png` assets | 8 dirs: 5 with requests (21 calls), 3 empty |
+| `~/projects/ai-stack/logs/model-io/<run-id>/requests.jsonl` | exact chat JSON per model call + `img-*.png` assets | 8 dirs: 5 with requests (21 calls), 3 empty |
 | `apps/freefall/runs/evalharness-mock-20261224.jsonl` | scripted-mock harness eval rows | 24 rows (6 tasks × 4 ablations) |
 | `apps/freefall/runs/frames/<run-id>/f*.png` | per-command screenshots | present for 8 live/observe runs |
 
@@ -167,8 +167,8 @@ shortcut-claim rows: verbs `['done']`, turns 1, `stopped="done"`, verb/exact mat
 ## Source list
 
 - `apps/freefall/runs/20261223T191552.jsonl` … `20261224T002316.jsonl` (10 files)
-- `~/ai-stack/logs/model-io/*/requests.jsonl` (5 files) + `img-*.png` assets
+- `~/projects/ai-stack/logs/model-io/*/requests.jsonl` (5 files) + `img-*.png` assets
 - `apps/freefall/runs/frames/*/f*.png`
 - `apps/freefall/runs/evalharness-mock-20261224.jsonl`
-- `~/ai-stack/SETUP_LOG.md` entries 2026-12-23T22:37 (USABILITY-1), 2026-12-23T23:09 (FIX-SETTLE)
+- `~/projects/ai-stack/SETUP_LOG.md` entries 2026-12-23T22:37 (USABILITY-1), 2026-12-23T23:09 (FIX-SETTLE)
 - `apps/freefall/src/freefall/commands.py` (parser semantics quoted above)

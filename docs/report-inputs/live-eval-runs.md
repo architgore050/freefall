@@ -22,7 +22,7 @@ except where a row is explicitly labelled mock (scripted provider, for compariso
 Exact command (single invocation, all ablations; `--thinking off` explicit per F2, also the default):
 
 ```bash
-cd ~/ai-stack/apps/freefall
+cd ~/projects/ai-stack/apps/freefall
 .venv/bin/freefall evalharness --live \
   --base-url http://127.0.0.1:8080/v1 \
   --model /home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf \
@@ -44,7 +44,7 @@ cd ~/ai-stack/apps/freefall
   input). The `initial-frame` ablation captures via Screenshot portal `interactive:false`
   (verified working unattended at 01:16 IST, 2560×1600, no dialog; 19 PNG assets saved this run).
 - Raw outputs: `runs/evalharness-live-A.jsonl` (+ `.md` summary beside it);
-  model-io ground truth `~/ai-stack/logs/model-io/20261225T061852-evalharness/` (72 calls, 19 images).
+  model-io ground truth `~/projects/ai-stack/logs/model-io/20261225T061852-evalharness/` (72 calls, 19 images).
 - Retries: **none needed, none taken.** All 24 rows: `n_errors=0`, no `error` field;
   0 provider errors in 72 logged calls; portal captures succeeded 6/6 initial-frame tasks.
 

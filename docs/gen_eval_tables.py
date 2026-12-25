@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regenerate the hallucination/perception matrix in EVAL-RESULTS.md.
 
-Stdlib only. Reads ~/ai-stack/evals/results/summary.json (read-only) and
+Stdlib only. Reads ~/projects/ai-stack/evals/results/summary.json (read-only) and
 rewrites the section between the HTML GENERATED markers in EVAL-RESULTS.md.
 Per-run max_tokens is read from the sibling *.meta.json when present.
 
@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-ROOT = HERE.parents[2]  # apps/freefall/docs -> ~/ai-stack
+ROOT = HERE.parents[2]  # apps/freefall/docs -> ~/projects/ai-stack
 SUMMARY = ROOT / "evals" / "results" / "summary.json"
 DOC = HERE / "EVAL-RESULTS.md"
 BEGIN = "<!-- BEGIN GENERATED: hallucination-matrix -->"
@@ -46,7 +46,7 @@ def main():
                              PROFILE_ORDER.index(r["profile"]) if r["profile"] in PROFILE_ORDER else 99,
                              MODE_ORDER.index(r["mode"]) if r["mode"] in MODE_ORDER else 99))
     lines = [
-        "Generated from `~/ai-stack/evals/results/summary.json` by "
+        "Generated from `~/projects/ai-stack/evals/results/summary.json` by "
         "`docs/gen_eval_tables.py` — do not hand-edit between the markers. "
         "Score counts truncated/unparseable answers as wrong; "
         "`acc_excl_trunc` excludes truncated rows. `max_tokens` comes from "

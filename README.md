@@ -26,13 +26,13 @@ freefall voice --live     # real actions (GNOME consent), spoken answers
 Test drive:
 
 ```bash
-cd ~/ai-stack/apps/freefall && .venv/bin/freefall voice --live
+cd ~/projects/ai-stack/apps/freefall && .venv/bin/freefall voice --live
 ```
 
 STT is local Parakeet TDT 0.6B v2 int8 (sherpa-onnx, in-process) from
-`~/ai-stack/speech/models/parakeet-tdt-0.6b-v2-int8`; TTS is the keyless
+`~/projects/ai-stack/speech/models/parakeet-tdt-0.6b-v2-int8`; TTS is the keyless
 Edge neural endpoint (played with `pw-play`), with local Piper
-`en_US-lessac-medium` from `~/ai-stack/speech/models/piper` as a fallback
+`en_US-lessac-medium` from `~/projects/ai-stack/speech/models/piper` as a fallback
 loaded lazily only when Edge fails or times out. STT/Piper are CPU-only.
 
 ## Modules
@@ -49,7 +49,7 @@ loaded lazily only when Edge fails or times out. STT/Piper are CPU-only.
 | `observe.py` | full-screen PNG capture via the xdg-desktop-portal Screenshot API |
 | `desktop.py` | RemoteDesktop portal session: pointer, buttons, keysyms (0-1000 grid -> pixels) |
 | `portal.py` | shared dbus-next plumbing (Request/Response) |
-| `model_log.py` | exact model I/O per run under `~/ai-stack/logs/model-io/<run-id>/` |
+| `model_log.py` | exact model I/O per run under `~/projects/ai-stack/logs/model-io/<run-id>/` |
 
 Coordinates: the model answers on a 0-1000 grid of the screenshot; `live.py` maps them to the true screen size (2560x1600 here).
 
@@ -104,7 +104,7 @@ TTFT p95 42.9 s; the 24-32K TTFT jump is one-turn-at-a-time compaction re-prefil
 
 ### Hallucination and perception — all profiles
 
-Fixed item lists in `~/ai-stack/evals/items/` (POPE, MMVP and TruthfulQA MC1: 300 items each; NIAH: 9 items), run with `evals/runner.py` (`run_core.sh` for off/on, `run_extra.sh` for low/medium): same items, prompts and order for every model/mode, greedy sampling (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH). Per-run mode/sampled-model metadata is in `evals/results/*.meta.json`; there is a row in `results/summary.json` for every profile × benchmark × mode below. Thinking modes: `off` = `enable_thinking: false` forced per request; `low`/`medium` = `enable_thinking: true` + `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) = `enable_thinking: true` + `reasoning_effort: xhigh` sent per request (the template-default effort for A, named `on` for the others — see the meta files). Only the modes actually run are listed: A off/low/medium/xhigh on all four benchmarks; B and E/F off/on on all four; D off/low/medium/on on POPE + TruthfulQA and off/on on MMVP + NIAH. F ran unchanged through the same runner against Basalt (`config/serve-F.sh`, model `Qwen4-35B-A3B`, after a POPE-20 smoke); E ran via `config/serve-E.sh` on llama.cpp (the reruns below served E via `engines/scripts/serve-llamacpp.sh`, 32K ctx). Scores count truncated/unparseable answers as wrong (see `summary.json` for `acc_excl_trunc`, truncation and invalid counts per run).
+Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP and TruthfulQA MC1: 300 items each; NIAH: 9 items), run with `evals/runner.py` (`run_core.sh` for off/on, `run_extra.sh` for low/medium): same items, prompts and order for every model/mode, greedy sampling (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH). Per-run mode/sampled-model metadata is in `evals/results/*.meta.json`; there is a row in `results/summary.json` for every profile × benchmark × mode below. Thinking modes: `off` = `enable_thinking: false` forced per request; `low`/`medium` = `enable_thinking: true` + `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) = `enable_thinking: true` + `reasoning_effort: xhigh` sent per request (the template-default effort for A, named `on` for the others — see the meta files). Only the modes actually run are listed: A off/low/medium/xhigh on all four benchmarks; B and E/F off/on on all four; D off/low/medium/on on POPE + TruthfulQA and off/on on MMVP + NIAH. F ran unchanged through the same runner against Basalt (`config/serve-F.sh`, model `Qwen4-35B-A3B`, after a POPE-20 smoke); E ran via `config/serve-E.sh` on llama.cpp (the reruns below served E via `engines/scripts/serve-llamacpp.sh`, 32K ctx). Scores count truncated/unparseable answers as wrong (see `summary.json` for `acc_excl_trunc`, truncation and invalid counts per run).
 
 | benchmark | profile/model | thinking | score | n | mean tokens | p50 wall s |
 |---|---|---|---|---|---|---|

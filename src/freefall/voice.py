@@ -24,7 +24,7 @@ import numpy as np
 from . import brain
 from .commands import Command
 
-SPEECH_MODELS = Path.home() / "ai-stack" / "speech" / "models"
+SPEECH_MODELS = Path.home() / "projects" / "ai-stack" / "speech" / "models"
 STT_MODEL_DIR = SPEECH_MODELS / "parakeet-tdt-0.6b-v2-int8"
 
 # Edge TTS timeouts, from the measured bench (evals/speech, 2026-12-24):

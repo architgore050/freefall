@@ -269,7 +269,7 @@ Also in the local clones: Agent-S (uses OSWorld task IDs — needs these VMs any
 
 ### 5.2 Setup state on this host (OSWORLD-SETUP, 2026-12-25)
 
-- Fresh clone `~/ai-stack/evals/osworld/` = xlang-ai/OSWorld @ `61d031b` (2026-12-23), superseding the older `src/bench-research/OSWorld` clone; OSWorld-V2 shallow clone at `evals/osworld-v2/` @d1f4b37 (task files gated, not downloaded).
+- Fresh clone `~/projects/ai-stack/evals/osworld/` = xlang-ai/OSWorld @ `61d031b` (2026-12-23), superseding the older `src/bench-research/OSWorld` clone; OSWorld-V2 shallow clone at `evals/osworld-v2/` @d1f4b37 (task files gated, not downloaded).
 - A minimal controller venv is installed (full `uv sync --frozen` = 1720 packages incl. torch/paddle, multi-GB — deliberately not pulled on hostel Wi-Fi for a VM-blocked smoke).
 - Local-endpoint wiring (our patch on upstream): a `local-*` branch in `mm_agents/agent.py` sends the actually-served model id to `http://127.0.0.1:8080/v1` with `enable_thinking=false` when `OSWORLD_DISABLE_THINKING=1` (thinking OFF, parity with §4). At setup time :8080 was serving profile **D** (HALLU-3 active; this workstream never started/stopped/swapped the server).
 - Manifests ready: `smoke1.json` (1 task) and `subset5.json` (5 tasks, one per domain from `test_small.json`); runner `run_local.sh` (Docker provider, Ubuntu, pyautogui, screenshot, temp 0).
@@ -287,7 +287,7 @@ Also in the local clones: Agent-S (uses OSWorld task IDs — needs these VMs any
 3. **GPU lane:** HALLU-3 owned :8080 (profile D, ~13 GB VRAM); no interference permitted.
 4. No local `qemu-system-x86_64` on user PATH — not a blocker for the Docker-provider path (QEMU runs inside the provider container), but the native-QEMU path would need a user-run install step.
 
-The exact unblock command sequence (gates → finish image download → record served model id → preflight → smoke1 → subset5 → V2 gated download) is `osworld-family.md` §6; raw results would land in `~/ai-stack/evals/osworld/results/` (empty until gates pass, per `osworld-eval-section.md`).
+The exact unblock command sequence (gates → finish image download → record served model id → preflight → smoke1 → subset5 → V2 gated download) is `osworld-family.md` §6; raw results would land in `~/projects/ai-stack/evals/osworld/results/` (empty until gates pass, per `osworld-eval-section.md`).
 
 ### 5.4 Published reference numbers (PUBLISHED — not measured locally)
 

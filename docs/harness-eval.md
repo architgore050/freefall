@@ -1,7 +1,7 @@
 # Harness eval — measuring OUR harness, not just the raw model
 
 The raw-model matrix (POPE/MMVP/TruthfulQA/NIAH per profile × thinking mode) lives in
-`~/ai-stack/evals/` and its tables in `README.md` §Evals. That measures the model
+`~/projects/ai-stack/evals/` and its tables in `README.md` §Evals. That measures the model
 through a bench runner with its own prompts. This harness measures the model **through
 Freefall itself**: our system prompt, our command grammar, our parser, our agent loop.
 Same score set structure, different subject — the harness is the variable.
@@ -110,13 +110,13 @@ live-run question (below); claiming them from the mock would be fabrication.
 ### Live results — not run yet (GPU owned by HALLU-3)
 
 Written 2026-12-24 ~18:35 IST: `nvidia-smi` showed 14,657 MiB used / 95% util with
-`llama-server` (profile A) on :8080, and `~/ai-stack/evals/logs/hallu3-A.txt` was
+`llama-server` (profile A) on :8080, and `~/projects/ai-stack/evals/logs/hallu3-A.txt` was
 actively progressing ([xhigh] 90/300). Per the one-GPU-workstream rule, no live
 harness-eval run was made. To run it once the GPU is clearly free
 (`nvidia-smi` ≈ 0 MiB used and no active `hallu3-*.txt` log):
 
 ```bash
-cd ~/ai-stack/apps/freefall
+cd ~/projects/ai-stack/apps/freefall
 .venv/bin/freefall evalharness --live \
   --base-url http://127.0.0.1:8080/v1 --model holo4-27b \
   --out runs/evalharness-live-A.jsonl
@@ -127,7 +127,7 @@ cd ~/ai-stack/apps/freefall
 
 Notes for the live run: `initial-frame` there uses the real Screenshot portal (a
 frame per task; GNOME consent may appear). `--live` eval requests go through
-`ModelLog` under `~/ai-stack/logs/model-io/<stamp>-evalharness/` like every other
+`ModelLog` under `~/projects/ai-stack/logs/model-io/<stamp>-evalharness/` like every other
 brain run (AGENTS §2b). The model on :8080 must be profile A for the `--model
 holo4-27b` default to match what is served; adjust both together for other profiles.
 
@@ -150,7 +150,7 @@ summary table, and the model-io log carries it verbatim:
 Where the defaults still differ from the bench (documented, not hidden —
 do not rank numbers across these rows):
 
-| axis | freefall live / evalharness `--live` | bench ScreenSpot / latency protocol | bench hallucination runner (`~/ai-stack/evals/`) |
+| axis | freefall live / evalharness `--live` | bench ScreenSpot / latency protocol | bench hallucination runner (`~/projects/ai-stack/evals/`) |
 |---|---|---|---|
 | thinking | `off` unless `--thinking` says otherwise | off | per-row `off`/`on`/`low`/`medium`/`xhigh` (in each row's `.meta.json`) |
 | max_tokens | 32768 per reply | 40-token action budget | per-run cap (see README/EVAL-RESULTS; HALLU-3 owns those numbers) |

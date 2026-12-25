@@ -4,9 +4,9 @@
 
 ## OSWorld family eval (setup complete; episodes pending gates)
 
-Local clone: `~/ai-stack/evals/osworld/` (xlang-ai/OSWorld
+Local clone: `~/projects/ai-stack/evals/osworld/` (xlang-ai/OSWorld
 @61d031b59b60e8fa350181fbcb522d116552a789, 2026-12-23; current main =
-OSWorld-Verified lineage). OSWorld-V2 clone: `~/ai-stack/evals/osworld-v2/`
+OSWorld-Verified lineage). OSWorld-V2 clone: `~/projects/ai-stack/evals/osworld-v2/`
 @ d1f4b37 (recommended release `osworld-v2.1`; task files gated on HF).
 Controller wired to the local OpenAI-compatible endpoint on 127.0.0.1:8080
 via a `local-*` branch in `mm_agents/agent.py` (sends the actually-served
@@ -25,7 +25,7 @@ first numbers measure model × stock-agent), thinking forced off via
 `chat_template_kwargs`. Subsets prepared: `manifests/smoke1.json` (n=1),
 `manifests/subset5.json` (n=5, balanced domains from `test_small.json`);
 full set is `evaluation_examples/test_all.json` (n=368). Raw
-trajectories/results land in `~/ai-stack/evals/osworld/results/` (gitignored,
+trajectories/results land in `~/projects/ai-stack/evals/osworld/results/` (gitignored,
 kept on disk).
 
 Published context (PUBLISHED, not measured — full table in
@@ -34,5 +34,5 @@ Published context (PUBLISHED, not measured — full table in
 own harness at full precision; OpenAI published no Skydive OSWorld
 percentage ("similar" accuracy, ~2 vs ~11 min/task on OSWorld 2.1).
 
-Raw results path: `~/ai-stack/evals/osworld/results/` (empty until gates pass).
+Raw results path: `~/projects/ai-stack/evals/osworld/results/` (empty until gates pass).
 Full inventory/setup/blockers: `docs/report-inputs/osworld-family.md`.

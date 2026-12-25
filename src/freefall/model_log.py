@@ -4,7 +4,7 @@ One directory per run (``<root>/<run-id>/``, run-id = run start
 ``YYYYmmddTHHMMSS``) holding ``requests.jsonl`` and the image assets it
 references. Image content parts are never inlined in the log: they become
 ``{"type": "image_path", "path": ...}`` and the PNG bytes are saved at that
-path. Root defaults to ``~/ai-stack/logs/model-io``; ``FREEFALL_MODEL_LOG_DIR``
+path. Root defaults to ``~/projects/ai-stack/logs/model-io``; ``FREEFALL_MODEL_LOG_DIR``
 relocates it.
 
 The full request and the full response are kept - nothing is summarized and no
@@ -20,7 +20,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-DEFAULT_ROOT = Path.home() / "ai-stack" / "logs" / "model-io"
+DEFAULT_ROOT = Path.home() / "projects" / "ai-stack" / "logs" / "model-io"
 
 
 def _now() -> datetime:

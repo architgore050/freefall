@@ -27,11 +27,11 @@ here, not set up.
 
 ## 2. Setup state (this workstream, 2026-12-25)
 
-- Fresh clone: `~/ai-stack/evals/osworld/` = xlang-ai/OSWorld @
+- Fresh clone: `~/projects/ai-stack/evals/osworld/` = xlang-ai/OSWorld @
   `61d031b59b60e8fa350181fbcb522d116552a789` (2026-12-23). The older
   `src/bench-research/OSWorld` clone (@c357695, 2026-12-22) is superseded by
   this one; left untouched.
-- OSWorld-V2 shallow clone: `~/ai-stack/evals/osworld-v2/` @d1f4b37
+- OSWorld-V2 shallow clone: `~/projects/ai-stack/evals/osworld-v2/` @d1f4b37
   (2026-12-15, `main`; recommended tag `osworld-v2.1`). Task files gated —
   not downloaded (needs HF approval; see next commands).
 - Venv: `evals/osworld/.venv` = uv CPython 3.12.15 (repo `pyproject.toml`
@@ -71,7 +71,7 @@ here, not set up.
 
 ## 3. Preflight (no VM start, no model call)
 
-`cd ~/ai-stack/evals/osworld && .venv/bin/python local_preflight.py`
+`cd ~/projects/ai-stack/evals/osworld && .venv/bin/python local_preflight.py`
 (run 2026-12-25 ~02:11 IST; rerun after deps settle):
 
 - OK imports+agent-construct (after deps settled): easyocr+torch 2.16,
@@ -165,13 +165,13 @@ reference only (quant + harness + thinking-off differences all apply).
 
 ```bash
 # 0. Gates: audit + RAM + no other GPU lane
-cat ~/ai-stack/apps/freefall/docs/report-inputs/audit-gate-verdict.md   # must say SATISFIED
+cat ~/projects/ai-stack/apps/freefall/docs/report-inputs/audit-gate-verdict.md   # must say SATISFIED
 free -h                                                                  # available >= ~10 GiB
 
 # 1. Guest image already downloaded+verified 2026-12-25 (12,273,896,463 B);
 #    only if missing, fetch resumable (never restart from zero if partial):
-ls -l ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip        # expect 12273896463 B
-curl --http1.1 -L -C - --retry 12 --retry-all-errors --retry-delay 15 -o ~/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip \
+ls -l ~/projects/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip        # expect 12273896463 B
+curl --http1.1 -L -C - --retry 12 --retry-all-errors --retry-delay 15 -o ~/projects/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2.zip \
   https://huggingface.co/datasets/xlangai/ubuntu_osworld/resolve/main/Ubuntu.qcow2.zip
 docker pull happysixd/osworld-docker@sha256:0e6497a9295647cf05bf2b2af522fdd79bdeba2737595259cab310a3bcf6baa9
 
@@ -181,7 +181,7 @@ curl -s http://127.0.0.1:8080/v1/models
 #   OSWORLD_LOCAL_MODEL_ID=/home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf
 
 # 3. Preflight (imports + manifest validation, no VM, no model call)
-cd ~/ai-stack/evals/osworld && .venv/bin/python local_preflight.py
+cd ~/projects/ai-stack/evals/osworld && .venv/bin/python local_preflight.py
 
 # 4. Smallest smoke (1 task), then bounded subset (5)
 ./run_local.sh manifests/smoke1.json 15
@@ -191,7 +191,7 @@ cd ~/ai-stack/evals/osworld && .venv/bin/python local_preflight.py
   --test_all_meta_path manifests/smoke1.json   # swap manifest/model label per run
 
 # 5. OSWorld-V2 (after HF gated approval for xlangai/osworld_v2_tasks)
-cd ~/ai-stack/evals/osworld-v2 && git fetch origin tag osworld-v2.1 && git switch --detach osworld-v2.1
+cd ~/projects/ai-stack/evals/osworld-v2 && git fetch origin tag osworld-v2.1 && git switch --detach osworld-v2.1
 uv sync --frozen
 uv run scripts/tools/download_osworld_v2_tasks.py --benchmark-release osworld-v2.1
 uv run scripts/tools/download_osworld_v2_assets.py --benchmark-release osworld-v2.1 \
