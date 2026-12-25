@@ -18,6 +18,11 @@ def test_full_prompt_variants_are_the_historical_texts():
         build_system(variant="nope")
 
 
+def test_full_prompts_teach_wait():
+    assert "wait [SECONDS]" in SYSTEM and "wait [SECONDS]" in SYSTEM_LIVE
+    assert "wait [SECONDS]" in build_system(variant="minimal")
+
+
 def test_parse_toolset_rejects_click_but_keeps_the_rest():
     full = parse("click 1 2\ndone \"x\"")
     restricted = parse("click 1 2\ndone \"x\"", TOOLSETS["restricted"])
@@ -209,6 +214,12 @@ def test_osworld_executor_type_press_and_hotkey(tmp_path):
         {"action_type": "PRESS", "key": "return"},
         {"action_type": "HOTKEY", "keys": ["ctrl", "a"]},
     ]
+
+
+def test_osworld_executor_wait_sends_wait_action(tmp_path):
+    ex, ctl = _osworld_executor(tmp_path)
+    assert ex.run(parse("wait 4")[0]) == "waited 4s"
+    assert ctl.actions == [{"action_type": "WAIT", "duration": 4}]
 
 
 def test_osworld_executor_errors_and_done_do_not_touch_vm(tmp_path):

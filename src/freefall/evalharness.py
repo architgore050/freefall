@@ -185,7 +185,7 @@ class OSWorldExecutor:
 
     Grammar mapping mirrors ``live.Live``: model coordinates are a 0-1000
     grid mapped to VM pixels via the VM screen size; ``type`` -> TYPING,
-    ``press KEY`` -> PRESS, ``press a+b`` -> HOTKEY, ``say``/``done`` are
+    ``press KEY`` -> PRESS, ``press a+b`` -> HOTKEY, ``wait`` -> WAIT, ``say``/``done`` are
     observations only (the VM has nothing to do for them). Success of an
     OSWorld task is *not* judged here: the caller scores with
     ``DesktopEnv.evaluate()`` (or an equivalent predicate) after
@@ -249,6 +249,11 @@ class OSWorldExecutor:
                 else:
                     return f"{cmd.line!r} -> ERROR: press needs a key (not executed)"
                 return f"pressed {cmd.args['text']}"
+            if cmd.verb == "wait":
+                self.controller.execute_action(
+                    {"action_type": "WAIT", "duration": cmd.args["seconds"]}
+                )
+                return f"waited {cmd.args['seconds']:g}s"
             if cmd.verb == "open":
                 launch = getattr(self.controller, "execute_python_command", None)
                 if launch is None:

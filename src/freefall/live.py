@@ -166,6 +166,10 @@ class Live:
             if cmd.verb == "press":
                 self.desktop.key(cmd.args["text"])
                 return f"pressed {cmd.args['text']}"
+            if cmd.verb == "wait":
+                # Brain captures the post-action frame after this returns.
+                time.sleep(cmd.args["seconds"])
+                return f"waited {cmd.args['seconds']:g}s"
             if cmd.verb == "open":
                 return self._open(cmd.args["text"])
             if cmd.verb == "say":

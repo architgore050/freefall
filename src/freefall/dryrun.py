@@ -33,6 +33,9 @@ class DryRun:
         )
         if cmd.error:
             return f"[dry-run] {cmd.line!r} -> ERROR: {cmd.error} (not executed)"
+        if cmd.verb == "wait":
+            # Recorded only: DryRun never sleeps, or evals crawl (HI-01/Audit A).
+            return f"[dry-run] wait: {cmd.args['seconds']:g}s (not slept)"
         if cmd.verb == "say":
             return f"[dry-run] say: {cmd.args['text']} (not spoken)"
         if cmd.verb == "done":
