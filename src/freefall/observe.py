@@ -17,6 +17,14 @@ from urllib.parse import unquote, urlparse
 
 from dbus_next import Variant
 
+from .framediff import (  # noqa: F401 - re-exported for the capture path
+    FRAME_CHANNEL_TOLERANCE,
+    FRAME_DOWNSCALE,
+    FRAME_UNCHANGED_THRESHOLD,
+    FrameFingerprint,
+    frame_change_fraction,
+    frame_fingerprint,
+)
 from .portal import OBJECT, PORTAL, PortalConnection
 
 SCREENSHOT = "org.freedesktop.portal.Screenshot"

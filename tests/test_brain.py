@@ -1,8 +1,19 @@
 from pathlib import Path
 
+from PIL import Image
+
 from freefall import brain
 from freefall.commands import Command
 from freefall.dryrun import DryRun
+
+
+def write_png(path: Path, color=(32, 32, 32), size=(256, 256), pokes=()) -> Path:
+    im = Image.new("RGB", size, color)
+    for x, y in pokes:
+        im.putpixel((x, y), (255, 255, 255))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    im.save(path)
+    return path
 
 
 def scripted(replies):
@@ -56,10 +67,14 @@ def test_no_progress_stops_after_3_identical_command_turns(tmp_path: Path):
 
 def test_no_progress_stops_after_3_unchanged_frames(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    taken = []
 
     def capture():
-        png = tmp_path / "same.png"
-        png.write_bytes(b"\x89PNG same frame")
+        # Same picture every turn but never byte-identical PNGs (one
+        # stray pixel moves): exact-hash comparison would never fire.
+        png = tmp_path / f"f{len(taken)}.png"
+        write_png(png, pokes=[(len(taken) * 16, 0)])
+        taken.append(png.read_bytes())
         return png
 
     replies = iter(["click 1 1", "click 2 2", "click 3 3", "click 4 4", "click 5 5"])
@@ -67,10 +82,67 @@ def test_no_progress_stops_after_3_unchanged_frames(tmp_path: Path, monkeypatch)
         "loop", lambda m: next(replies), lambda cmd: "executed",
         max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
     )
+    assert len(taken) == 4 and len(set(taken)) == 4  # all files differed in bytes
     assert not result.done and result.stopped == "no_progress"
     assert "unchanged screen" in result.summary
+    assert "change=" in result.summary
     # Turn 1 sets the baseline frame; turns 2-4 are the 3 unchanged ones.
     assert len(result.turns) == 4
+    assert '"kind": "warning"' in (tmp_path / "t.jsonl").read_text()
+
+
+def test_changed_frame_resets_the_unchanged_streak(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = [
+        write_png(tmp_path / "a1.png", color=(0, 0, 0)),
+        write_png(tmp_path / "a2.png", color=(0, 0, 0), pokes=[(0, 0)]),
+        write_png(tmp_path / "b.png", color=(255, 255, 255)),
+        write_png(tmp_path / "a3.png", color=(0, 0, 0)),
+        write_png(tmp_path / "a4.png", color=(0, 0, 0), pokes=[(16, 0)]),
+    ]
+    it = iter(frames)
+    replies = iter([f"click {i} {i}" for i in range(1, 6)])
+    result = brain.run(
+        "loop", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=5, capture=lambda: next(it), trace_path=tmp_path / "t.jsonl",
+    )
+    assert result.stopped == "budget"  # never 3 unchanged in a row
+
+
+def test_warn_on_second_identical_command_turn(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return ["press return", "press return", 'done "ok"'][len(seen) - 1]
+
+    _, execute = recorder()
+    result = brain.run("x", chat, execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    assert result.done and len(result.turns) == 3
+    third_turn_messages = str(seen[2])
+    assert "Warning: you just sent the same command(s) twice" in third_turn_messages
+    assert '"kind": "warning"' in (tmp_path / "t.jsonl").read_text()
+
+
+def test_say_skips_settle_and_capture(tmp_path: Path, monkeypatch):
+    slept = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
+    captures = []
+
+    def capture():
+        captures.append(1)
+        return write_png(tmp_path / "f.png")
+
+    seen, execute = recorder()
+    replies = iter(['say "hello"', 'done "ok"'])
+    result = brain.run(
+        "x", lambda m: next(replies), execute,
+        max_turns=3, capture=capture, trace_path=tmp_path / "t.jsonl",
+    )
+    assert result.done
+    assert [c.verb for c in seen] == ["say", "done"]
+    assert captures == [] and slept == []
+    assert '"kind": "frame"' not in (tmp_path / "t.jsonl").read_text()
 
 
 def test_wall_clock_cap_stops_before_the_next_turn(tmp_path: Path):

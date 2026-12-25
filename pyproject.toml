@@ -7,7 +7,7 @@ name = "freefall"
 version = "0.1.0"
 description = "Bare-bones local computer-use brain"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["Pillow>=10"]
 
 [project.optional-dependencies]
 dev = ["pytest"]
