@@ -204,15 +204,15 @@ def test_osworld_executor_satisfies_protocol_and_maps_click(tmp_path):
     ex, ctl = _osworld_executor(tmp_path)
     assert isinstance(ex, brain.Executor)
     obs = ex.run(parse("click 500 500")[0])
-    assert obs == "clicked 960 540 (grid 500 500)"  # 0-1000 grid -> 1920x1080 px
+    assert obs == "clicked 960 540 (grid 500 500) [posted]"  # 0-1000 grid -> 1920x1080 px
     assert ctl.actions == [{"action_type": "CLICK", "x": 960, "y": 540}]
 
 
 def test_osworld_executor_type_press_and_hotkey(tmp_path):
     ex, ctl = _osworld_executor(tmp_path)
-    assert ex.run(parse('type "hello"')[0]) == "typed 'hello'"
-    assert ex.run(parse("press return")[0]) == "pressed return"
-    assert ex.run(parse("press ctrl+a")[0]) == "pressed ctrl+a"
+    assert ex.run(parse('type "hello"')[0]) == "typed 'hello' [posted]"
+    assert ex.run(parse("press return")[0]) == "pressed return [posted]"
+    assert ex.run(parse("press ctrl+a")[0]) == "pressed ctrl+a [posted]"
     assert ctl.actions == [
         {"action_type": "TYPING", "text": "hello"},
         {"action_type": "PRESS", "key": "return"},
@@ -238,7 +238,7 @@ def test_osworld_executor_errors_and_done_do_not_touch_vm(tmp_path):
 def test_osworld_executor_open_uses_guest_launch_or_errors(tmp_path):
     ex, ctl = _osworld_executor(tmp_path)
     obs = ex.run(parse("open gnome-calculator")[0])
-    assert obs == "open sent to VM: gnome-calculator"
+    assert obs == "open sent to VM: gnome-calculator [posted]"
     assert ctl.commands and "gnome-calculator" in ctl.commands[0]
 
     bare = _FakeOSWorldController(with_launch=False)
@@ -327,3 +327,32 @@ def test_initial_frame_ablation_is_decoupled_from_per_action_frames(tmp_path: Pa
     assert row["initial_frame"] is True and row["per_action_frames"] is False  # HI-16 row fields
     assert row["image_sent"] and row["verb_match"]
     assert captures == [1]  # one initial frame; no per-action frames (decoupled)
+
+
+def test_hi19_suffix_vocabulary_is_identical_across_executors(tmp_path):
+    # HI-19P1 parity: parser error kinds and the keyname warning read the
+    # same in DryRun/Live/OSWorld; [posted] appears only where an action
+    # was actually posted to a backend (never in DryRun).
+    class Desk:
+        def __init__(self):
+            self.calls = []
+
+        def click(self, x, y):
+            self.calls.append(("click", x, y))
+
+        def type_text(self, text):
+            self.calls.append(("type", text))
+
+        def key(self, chord):
+            self.calls.append(("key", chord))
+
+    dry = DryRun(tmp_path / "dry.jsonl")
+    live_ex = Live(Desk(), (1920, 1080))
+    osw, _ctl = _osworld_executor(tmp_path)
+    for ex in (dry, live_ex, osw):
+        assert "[error: out-of-range]" in ex.run(parse("click 1001 5")[0])
+        assert "[error: unknown-verb]" in ex.run(parse("frobnicate now")[0])
+        assert "[warning: looks-like-keyname]" in ex.run(parse('type "return"')[0])
+    assert "[posted]" not in dry.run(parse("click 500 500")[0])
+    assert live_ex.run(parse("click 500 500")[0]).endswith("[posted]")
+    assert osw.run(parse("click 500 500")[0]).endswith("[posted]")

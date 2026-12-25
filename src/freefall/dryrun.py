@@ -6,7 +6,7 @@ import json
 import time
 from pathlib import Path
 
-from .commands import Command
+from .commands import Command, suffix_for
 
 
 class DryRun:
@@ -28,16 +28,23 @@ class DryRun:
                 "line": cmd.line,
                 "args": cmd.args,
                 "error": cmd.error,
+                "error_kind": cmd.error_kind,
+                "warning": cmd.warning,
                 "executed": False,
             }
         )
+        # HI-19P1 vocabulary, honestly: same [error: ...]/[warning: ...]
+        # suffixes as Live/OSWorld, but never [posted] - nothing is posted.
         if cmd.error:
-            return f"[dry-run] {cmd.line!r} -> ERROR: {cmd.error} (not executed)"
+            return f"[dry-run] {cmd.line!r} -> ERROR: {cmd.error} (not executed){suffix_for(cmd)}"
         if cmd.verb == "wait":
             # Recorded only: DryRun never sleeps, or evals crawl (HI-01/Audit A).
             return f"[dry-run] wait: {cmd.args['seconds']:g}s (not slept)"
         if cmd.verb == "say":
-            return f"[dry-run] say: {cmd.args['text']} (not spoken)"
+            return f"[dry-run] say: {cmd.args['text']} (not spoken){suffix_for(cmd)}"
         if cmd.verb == "done":
-            return f"[dry-run] done: {cmd.args['text']}"
-        return f"[dry-run] {cmd.line} -> recorded, NOT executed (no input backend in this build)"
+            return f"[dry-run] done: {cmd.args['text']}{suffix_for(cmd)}"
+        return (
+            f"[dry-run] {cmd.line} -> recorded, NOT executed "
+            f"(no input backend in this build){suffix_for(cmd)}"
+        )

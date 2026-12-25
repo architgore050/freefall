@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import brain
-from .commands import TOOLSETS, Command
+from .commands import TOOLSETS, Command, suffix_for
 from .dryrun import DryRun
 from .prompt import build_system
 from .provider import THINKING_MODES
@@ -227,7 +227,10 @@ class OSWorldExecutor:
 
     def _pixel(self, x: int, y: int) -> tuple[int, int]:
         w, h = self._size()
-        return round(x / 1000 * w), round(y / 1000 * h)
+        return (
+            min(max(round(x / 1000 * w), 0), w - 1),
+            min(max(round(y / 1000 * h), 0), h - 1),
+        )
 
     def capture(self) -> Path:
         data = self.controller.get_screenshot()
@@ -241,17 +244,17 @@ class OSWorldExecutor:
 
     def run(self, cmd: Command) -> str:
         if cmd.error:
-            return f"{cmd.line!r} -> ERROR: {cmd.error} (not executed)"
+            return f"{cmd.line!r} -> ERROR: {cmd.error} (not executed){suffix_for(cmd)}"
         try:
             if cmd.verb == "click":
                 x, y = self._pixel(cmd.args["x"], cmd.args["y"])
                 self.controller.execute_action({"action_type": "CLICK", "x": x, "y": y})
-                return f"clicked {x} {y} (grid {cmd.args['x']} {cmd.args['y']})"
+                return f"clicked {x} {y} (grid {cmd.args['x']} {cmd.args['y']}){suffix_for(cmd, posted=True)}"
             if cmd.verb == "type":
                 self.controller.execute_action(
                     {"action_type": "TYPING", "text": cmd.args["text"]}
                 )
-                return f"typed {cmd.args['text']!r}"
+                return f"typed {cmd.args['text']!r}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "press":
                 keys = [k.strip().lower() for k in cmd.args["text"].split("+") if k.strip()]
                 if len(keys) > 1:
@@ -260,7 +263,7 @@ class OSWorldExecutor:
                     self.controller.execute_action({"action_type": "PRESS", "key": keys[0]})
                 else:
                     return f"{cmd.line!r} -> ERROR: press needs a key (not executed)"
-                return f"pressed {cmd.args['text']}"
+                return f"pressed {cmd.args['text']}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "wait":
                 self.controller.execute_action(
                     {"action_type": "WAIT", "duration": cmd.args["seconds"]}
@@ -277,14 +280,14 @@ class OSWorldExecutor:
 
                 argv = shlex.split(cmd.args["text"])
                 launch(f"import subprocess; subprocess.Popen({argv!r})")
-                return f"open sent to VM: {cmd.args['text']}"
+                return f"open sent to VM: {cmd.args['text']}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "say":
                 return f"said: {cmd.args['text']}"
             if cmd.verb == "done":
                 return f"done: {cmd.args['text']}"
             return f"{cmd.line!r} -> ERROR: no OSWorld handler for {cmd.verb!r} (not executed)"
         except Exception as exc:
-            return f"{cmd.line!r} -> ERROR: {exc}"
+            return f"{cmd.line!r} -> ERROR: {exc} [error: execution]"
 
 
 def run_osworld_task(task_text, chat, executor: OSWorldExecutor, *, max_turns=20, **brain_kwargs):

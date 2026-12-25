@@ -1,7 +1,7 @@
 import subprocess
 
 from freefall import live
-from freefall.commands import Command
+from freefall.commands import Command, parse
 
 
 class FakeDesktop:
@@ -28,7 +28,8 @@ def test_click_converts_the_grid_to_true_screen_pixels():
 def test_never_assumes_1280x800():
     desk = FakeDesktop()
     live.Live(desk, (2560, 1600)).run(Command(verb="click", line="click 1000 1000", args={"x": 1000, "y": 1000}))
-    assert desk.calls == [("click", 2560, 1600)]
+    # HI-13(a): grid 1000 is in range but clamps to the edge pixel, not w/h.
+    assert desk.calls == [("click", 2559, 1599)]
 
 
 def test_type_and_press_pass_through():
@@ -99,7 +100,7 @@ def test_open_exact_desktop_id_case_insensitive_reports_resolved_id(tmp_path, mo
     obs = _open(executor, "BRAVE-BROWSER.desktop")
     assert calls["run"] == [["gtk-launch", "brave-browser"]]
     assert calls["popen"] == []
-    assert obs == "opened Brave Web Browser (brave-browser)"
+    assert obs == "opened Brave Web Browser (brave-browser) [posted]"
 
 
 def test_open_by_display_name_resolves_desktop_entry(tmp_path, monkeypatch):
@@ -107,7 +108,7 @@ def test_open_by_display_name_resolves_desktop_entry(tmp_path, monkeypatch):
     _entry(apps, "org.gnome.Calculator.desktop", "Calculator", "gnome-calculator")
     obs = _open(executor, "Calculator")
     assert calls["run"] == [["gtk-launch", "org.gnome.Calculator"]]
-    assert obs == "opened Calculator (org.gnome.Calculator)"
+    assert obs == "opened Calculator (org.gnome.Calculator) [posted]"
 
 
 def test_open_by_exec_basename_resolves_desktop_entry(tmp_path, monkeypatch):
@@ -121,8 +122,8 @@ def test_open_known_alias_resolves(tmp_path, monkeypatch):
     executor, apps, calls = _opener(tmp_path, monkeypatch)
     _entry(apps, "brave-browser.desktop", "Brave Web Browser", "/usr/bin/brave-browser-stable %U")
     _entry(apps, "org.gnome.Calculator.desktop", "Calculator", "gnome-calculator")
-    assert _open(executor, "brave") == "opened Brave Web Browser (brave-browser)"
-    assert _open(executor, "calculator") == "opened Calculator (org.gnome.Calculator)"
+    assert _open(executor, "brave") == "opened Brave Web Browser (brave-browser) [posted]"
+    assert _open(executor, "calculator") == "opened Calculator (org.gnome.Calculator) [posted]"
     assert calls["run"] == [["gtk-launch", "brave-browser"], ["gtk-launch", "org.gnome.Calculator"]]
     assert calls["popen"] == []
 
@@ -133,7 +134,7 @@ def test_open_path_binary_fallback(tmp_path, monkeypatch):
     obs = _open(executor, "mytool")
     assert calls["popen"] == [["/usr/bin/mytool"]]
     assert calls["run"] == []
-    assert obs == "opened mytool (/usr/bin/mytool)"
+    assert obs == "opened mytool (/usr/bin/mytool) [posted]"
 
 
 def test_open_path_binary_lowercase_retry(tmp_path, monkeypatch):
@@ -158,7 +159,7 @@ def test_open_unknown_app_errors_without_launch_or_suggestions(tmp_path, monkeyp
     _entry(apps, "brave-browser.desktop", "Brave Web Browser", "/usr/bin/brave-browser-stable %U")
     obs = _open(executor, "zzzqqq")
     assert calls["run"] == [] and calls["popen"] == []
-    assert obs == "cannot open 'zzzqqq': not on PATH and no matching desktop entry"
+    assert obs == "cannot open 'zzzqqq': not on PATH and no matching desktop entry [error: not-found]"
 
 
 def test_open_gtk_launch_failure_reports_resolved_id(tmp_path, monkeypatch):
@@ -191,3 +192,35 @@ def test_alias_without_installed_entry_does_not_resolve():
 def test_near_matches_are_capped_at_five():
     entries = [live.DesktopEntry(id=f"app{i}", name=f"App {i}", exec_name=None) for i in range(8)]
     assert len(live.near_matches("app", entries)) == live.NEAR_MATCH_LIMIT == 5
+
+
+def test_out_of_range_click_is_not_executed_and_carries_its_error_kind():
+    desk = FakeDesktop()
+    obs = live.Live(desk, (2560, 1600)).run(parse("click 1001 5")[0])
+    assert desk.calls == []
+    assert "[error: out-of-range]" in obs
+
+
+def test_successful_click_is_posted_not_ok():
+    desk = FakeDesktop()
+    obs = live.Live(desk, (2560, 1600)).run(parse("click 500 500")[0])
+    assert obs.endswith("[posted]") and "[ok]" not in obs
+
+
+def test_type_of_a_key_name_still_types_and_is_flagged():
+    desk = FakeDesktop()
+    obs = live.Live(desk, (2560, 1600)).run(parse('type "return"')[0])
+    assert desk.calls == [("type", "return")]  # execute-with-flag (MD-29)
+    assert "[warning: looks-like-keyname]" in obs and "[posted]" in obs
+
+
+def test_click_mapping_canonicalises_on_the_stream_size_and_origin():
+    class StreamDesk(FakeDesktop):
+        size = (2000, 1000)
+        origin = (100, 50)
+
+    desk = StreamDesk()
+    # Constructor size is the (divergent) display size; the stream wins.
+    live.Live(desk, (999, 999)).run(parse("click 500 1000")[0])
+    # stream-relative (1000, 999 clamped) + origin (100, 50)
+    assert desk.calls == [("click", 1100, 1049)]

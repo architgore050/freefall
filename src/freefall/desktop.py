@@ -150,6 +150,11 @@ class Desktop:
         self._origin = (0, 0)
         self.size = (0, 0)
 
+    @property
+    def origin(self) -> tuple[int, int]:
+        """Stream origin in display coords (0,0 until the session opens)."""
+        return self._origin
+
     # -- lifecycle ---------------------------------------------------------
 
     def open(self) -> None:
