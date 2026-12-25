@@ -41,7 +41,7 @@ class DryRun:
             # Recorded only: DryRun never sleeps, or evals crawl (HI-01/Audit A).
             return f"[dry-run] wait: {cmd.args['seconds']:g}s (not slept)"
         if cmd.verb == "say":
-            return f"[dry-run] say: {cmd.args['text']} (not spoken){suffix_for(cmd)}"
+            return f"[dry-run] say: {cmd.args['text']}{suffix_for(cmd)}"
         if cmd.verb == "done":
             return f"[dry-run] done: {cmd.args['text']}{suffix_for(cmd)}"
         return (

@@ -13,6 +13,7 @@ import hashlib
 import os
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 from . import brain, desktop, evalharness, observe, provider, voice
@@ -34,8 +35,12 @@ DEFAULT_TIMEOUT_S = 600.0
 class _Session:
     """Chat, executor and capture wiring shared by `run` and `voice`."""
 
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, speak: Callable[[str], None] | None = None):
         self.args = args
+        # Injected speaker for `run` mode (say/done only). None = silent:
+        # the `voice` path speaks via voice_loop instead, so it must not
+        # also speak here or every answer would be said twice.
+        self._speak = speak
         self.base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
         stamp = time.strftime("%Y%m%dT%H%M%S")
         self.trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
@@ -86,6 +91,17 @@ class _Session:
     def execute(self, cmd) -> str:
         obs = self.executor.run(cmd)
         print(obs)
+        if (
+            self._speak is not None
+            and not getattr(self.args, "no_speak", False)
+            and cmd.ok
+            and cmd.verb in ("say", "done")
+            and cmd.args.get("text")
+        ):
+            try:
+                self._speak(cmd.args["text"])
+            except Exception as exc:  # TTS must never break the turn
+                print(f"freefall voice: TTS failed ({type(exc).__name__}: {exc}); answer shown as text", file=sys.stderr)
         return obs
 
     def banner(self) -> None:
@@ -105,7 +121,7 @@ class _Session:
 
 def _run(args: argparse.Namespace) -> int:
     try:
-        session = _Session(args)
+        session = _Session(args, speak=voice.TTS().speak)
     except PortalError as exc:
         print(f"freefall: portal error: {exc}", file=sys.stderr)
         return 1
@@ -309,6 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     run = sub.add_parser("run", help="run one task")
     run.add_argument("--text", required=True, help="the task")
     run.add_argument("--answer-allowed", action="store_true", help="allow a prose reply to finish the task as the answer (Q&A tasks; default: action-required)")
+    run.add_argument("--no-speak", action="store_true", help="do not speak say/done answers (default: speak them via TTS, Edge with Piper fallback)")
     _session_flags(run)
     run.set_defaults(fn=_run)
 
