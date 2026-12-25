@@ -34,7 +34,7 @@ class DryRun:
         if cmd.error:
             return f"[dry-run] {cmd.line!r} -> ERROR: {cmd.error} (not executed)"
         if cmd.verb == "say":
-            return f"[dry-run] say: {cmd.args['text']} (not spoken)"
+            return f"[dry-run] say: {cmd.args['text']}"
         if cmd.verb == "done":
             return f"[dry-run] done: {cmd.args['text']}"
         return f"[dry-run] {cmd.line} -> recorded, NOT executed (no input backend in this build)"
