@@ -2,22 +2,150 @@
 
 from __future__ import annotations
 
+import difflib
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass
+from pathlib import Path
 
 from .commands import Command
 from .desktop import Desktop
 from .portal import PortalError
 
+# HI-05: `open NAME` resolution. Exact desktop matches (id, Name, Exec
+# basename) and known aliases auto-resolve and launch via `gtk-launch <id>`
+# (never by shell-exec'ing a parsed Exec= line); fuzzy matches are only
+# ever listed as suggestions in the failure text, never silent launches.
+DESKTOP_DIRS = (
+    Path.home() / ".local" / "share" / "applications",
+    Path("/usr/share/applications"),
+)
+
+# MD-11 assumed (report-recommended): tiny alias -> desktop-id table.
+APP_ALIASES = {
+    "brave": "brave-browser",
+    "calculator": "org.gnome.Calculator",
+    "firefox": "firefox",
+    "settings": "org.gnome.Settings",
+}
+
+# MD-12 assumed (report-recommended): cap suggestions; no prompt app list.
+NEAR_MATCH_LIMIT = 5
+
+
+@dataclass(frozen=True)
+class DesktopEntry:
+    id: str
+    name: str
+    exec_name: str | None
+
+
+def _norm(text: str) -> str:
+    return "".join(ch for ch in text.lower() if ch.isalnum())
+
+
+def _parse_entry(path: Path) -> DesktopEntry | None:
+    try:
+        lines = path.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    fields: dict[str, str] = {}
+    in_entry = False
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("["):
+            in_entry = line == "[Desktop Entry]"
+            if not in_entry and fields:
+                break
+            continue
+        if not in_entry or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        fields[key.strip()] = value.strip()
+    # Only GUI-launchable entries participate in resolution/suggestions.
+    if fields.get("Type", "Application") != "Application":
+        return None
+    if any(fields.get(k, "").lower() == "true" for k in ("NoDisplay", "Hidden", "Terminal")):
+        return None
+    exec_name = None
+    if fields.get("Exec"):
+        exec_name = Path(fields["Exec"].split()[0].strip('"')).name or None
+    return DesktopEntry(id=path.stem, name=fields.get("Name") or path.stem, exec_name=exec_name)
+
+
+def load_desktop_entries(dirs=DESKTOP_DIRS) -> list[DesktopEntry]:
+    entries: list[DesktopEntry] = []
+    seen: set[str] = set()
+    for directory in dirs:
+        try:
+            paths = sorted(Path(directory).glob("*.desktop"))
+        except OSError:
+            continue
+        for path in paths:
+            entry = _parse_entry(path)
+            if entry is None or entry.id in seen:  # earlier dir shadows later
+                continue
+            seen.add(entry.id)
+            entries.append(entry)
+    return entries
+
+
+def resolve_desktop_entry(name: str, entries: list[DesktopEntry]) -> DesktopEntry | None:
+    """Exact match on desktop id, known alias, Name, or Exec basename."""
+    bare = name.strip()
+    if bare.lower().endswith(".desktop"):
+        bare = bare[: -len(".desktop")]
+    q = _norm(bare)
+    if not q:
+        return None
+    by_id = {entry.id: entry for entry in entries}
+    for entry in entries:
+        if _norm(entry.id) == q:
+            return entry
+    alias = APP_ALIASES.get(name.strip().lower())
+    if alias and alias in by_id:
+        return by_id[alias]
+    for entry in entries:
+        if _norm(entry.name) == q:
+            return entry
+    for entry in entries:
+        if entry.exec_name and _norm(entry.exec_name) == q:
+            return entry
+    return None
+
+
+def near_matches(name: str, entries: list[DesktopEntry], limit: int = NEAR_MATCH_LIMIT) -> list[DesktopEntry]:
+    """Fuzzy candidates for the failure text only; never auto-launched."""
+    q = _norm(name)
+    if not q:
+        return []
+    scored: list[tuple[float, DesktopEntry]] = []
+    for entry in entries:
+        candidates = [_norm(entry.id), _norm(entry.name)]
+        if entry.exec_name:
+            candidates.append(_norm(entry.exec_name))
+        score = 0.0
+        for cand in candidates:
+            if not cand:
+                continue
+            if q in cand or cand in q:
+                score = max(score, 0.9)
+            score = max(score, difflib.SequenceMatcher(None, q, cand).ratio())
+        if score >= 0.55:
+            scored.append((score, entry))
+    scored.sort(key=lambda item: (-item[0], item[1].id))
+    return [entry for _, entry in scored[:limit]]
+
 
 class Live:
     """Executes commands through one open Desktop session."""
 
-    def __init__(self, desktop: Desktop, size: tuple[int, int], open_wait_s: float = 1.5):
+    def __init__(self, desktop: Desktop, size: tuple[int, int], open_wait_s: float = 1.5, desktop_dirs=DESKTOP_DIRS):
         self.desktop = desktop
         self.size = size
         self.open_wait_s = open_wait_s
+        self.desktop_dirs = desktop_dirs
 
     def _pixel(self, x: int, y: int) -> tuple[int, int]:
         """The model's 0-1000 grid -> pixels of the true screen size."""
@@ -50,7 +178,16 @@ class Live:
             return f"{cmd.line!r} -> ERROR: {exc}"
 
     def _open(self, app: str) -> str:
-        exe = shutil.which(app)
+        entries = load_desktop_entries(self.desktop_dirs)
+        entry = resolve_desktop_entry(app, entries)
+        if entry is not None:
+            proc = subprocess.run(["gtk-launch", entry.id], capture_output=True, text=True, timeout=10)
+            if proc.returncode == 0:
+                time.sleep(self.open_wait_s)
+                return f"opened {entry.name} ({entry.id})"
+            detail = (proc.stderr or proc.stdout).strip()[:200]
+            return f"cannot open {app!r}: desktop entry {entry.id!r} failed to launch ({detail})"
+        exe = shutil.which(app) or shutil.which(app.lower())
         if exe:
             subprocess.Popen(
                 [exe],
@@ -59,10 +196,12 @@ class Live:
                 stderr=subprocess.DEVNULL,
             )
             time.sleep(self.open_wait_s)
-            return f"opened {app}"
-        proc = subprocess.run(["gtk-launch", app], capture_output=True, text=True, timeout=10)
-        if proc.returncode == 0:
-            time.sleep(self.open_wait_s)
-            return f"launched {app}"
-        detail = (proc.stderr or proc.stdout).strip()[:200]
-        return f"cannot open {app!r}: not on PATH and no desktop entry ({detail})"
+            return f"opened {app} ({exe})"
+        suggestions = near_matches(app, entries)
+        if suggestions:
+            listing = ", ".join(f"{item.id} ({item.name})" for item in suggestions)
+            return (
+                f"cannot open {app!r}: no exact app match. near matches: {listing}. "
+                f"retry with the exact id, e.g. open {suggestions[0].id}"
+            )
+        return f"cannot open {app!r}: not on PATH and no matching desktop entry"
