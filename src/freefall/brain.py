@@ -10,6 +10,12 @@ from pathlib import Path
 from typing import Callable, Protocol, runtime_checkable
 
 from .commands import VERBS, Command, parse
+from .framediff import (
+    FRAME_UNCHANGED_THRESHOLD,
+    FrameFingerprint,
+    frame_change_fraction,
+    frame_fingerprint,
+)
 from .prompt import SYSTEM, SYSTEM_LIVE, task_message
 from .provider import image_part
 
@@ -25,7 +31,10 @@ class Executor(Protocol):
 ChatFn = Callable[[list[dict]], str]
 
 # Wait after an executed command so the desktop applies it and repaints
-# before the post-action screenshot is taken.
+# before the post-action screenshot is taken. Kept constant in the HI-11
+# slice (assumed MD-24/25: no stable-poll or per-verb caps yet - deferred
+# until the slice proves insufficient, per the final HI report section 7);
+# `say` skips the settle+capture entirely (screen-neutral).
 SETTLE_S = 0.5
 
 
@@ -116,7 +125,13 @@ def run(
     ``max_wall_time_s`` elapses (checked before each turn; None/0 disables),
     or with ``stopped="no_progress"`` after ``no_progress_limit`` consecutive
     identical command turns or turns whose captured frame is unchanged from
-    the previous turn (0 disables). Both stops are recorded in the trace.
+    the previous turn (0 disables). "Unchanged" is the framediff threshold
+    (downscaled changed-fraction <= FRAME_UNCHANGED_THRESHOLD), not exact
+    PNG-byte equality - static portal frames are never byte-identical. On
+    the 2nd consecutive identical/unchanged turn a one-off warning is fed
+    back instead (HI-10: it fires after that repeat already executed, so
+    it prevents the 3rd+, it does not make repeats safe). Both stops are
+    recorded in the trace.
     A turn containing an ok ``wait`` resets both streaks instead (HI-01,
     Audit A): waiting during a legit load produces unchanged frames by
     design, and repeated ``wait`` lines must not trip the breaker.
@@ -178,7 +193,8 @@ def run(
     result = BrainResult(done=False, summary=None, turns=turns, stopped="budget")
     prev_cmd_key: tuple[str, ...] | None = None
     same_cmd_streak = 0
-    prev_frame_hash: str | None = None
+    prev_frame_fp: FrameFingerprint | None = None
+    prev_frame_digest: str | None = None
     same_frame_streak = 0
     prose_streak = 0  # consecutive turns with no executable command (HI-15)
     pending_error: str | None = None  # latest ERROR obs no successful action has followed
@@ -200,7 +216,10 @@ def run(
         record({"turn": turn_n, "kind": "stopped", "reason": "prose_budget", "detail": result.summary})
         return True
 
-    def frame_hash(png: Path) -> str:
+    def frame_digest(png: Path) -> str:
+        # Fallback only, for frames framediff cannot decode (no Pillow /
+        # non-image test fakes): byte equality there, thresholded pixel
+        # diff everywhere a real screenshot can be decoded.
         return hashlib.sha256(Path(png).read_bytes()).hexdigest()
 
     error: BaseException | None = None
@@ -227,7 +246,8 @@ def run(
             assert capture is not None  # checked above
             png = capture()
             sent_frame = True
-            prev_frame_hash = frame_hash(png)
+            prev_frame_fp = frame_fingerprint(png)
+            prev_frame_digest = frame_digest(png)
             record({"kind": "frame", "path": str(png), "where": "initial"})
             messages[-1] = {
                 "role": "user",
@@ -380,7 +400,8 @@ def run(
                     if capture is not None:
                         guard_png = capture()
                         sent_frame = True
-                        prev_frame_hash = frame_hash(guard_png)
+                        prev_frame_fp = frame_fingerprint(guard_png)
+                        prev_frame_digest = frame_digest(guard_png)
                         record(
                             {"turn": n, "kind": "frame", "path": str(guard_png),
                              "where": "blind-click-guard"}
@@ -396,7 +417,7 @@ def run(
                     pending_error = pending_error_verb = None
                     actions_ok += 1
                 png = None
-                if want_per_action and cmd.ok:
+                if want_per_action and cmd.ok and cmd.verb != "say":
                     assert capture is not None  # checked above
                     time.sleep(SETTLE_S)
                     png = capture()
@@ -420,7 +441,8 @@ def run(
                     same_frame_streak = 0
                     prev_cmd_key = None
                     if last_png is not None:
-                        prev_frame_hash = frame_hash(last_png)
+                        prev_frame_fp = frame_fingerprint(last_png)
+                        prev_frame_digest = frame_digest(last_png)
                 else:
                     cmd_key = tuple(c.line for c in commands if c.ok)
                     if cmd_key and cmd_key == prev_cmd_key:
@@ -428,23 +450,67 @@ def run(
                     else:
                         same_cmd_streak = 1 if cmd_key else 0
                     prev_cmd_key = cmd_key
+                    change_fraction: float | None = None
+                    frame_unchanged = False
                     if last_png is not None:
-                        digest = frame_hash(last_png)
-                        if prev_frame_hash is not None and digest == prev_frame_hash:
+                        fp = frame_fingerprint(last_png)
+                        digest = frame_digest(last_png)
+                        if fp is not None and prev_frame_fp is not None:
+                            change_fraction = frame_change_fraction(prev_frame_fp, fp)
+                            frame_unchanged = (
+                                change_fraction is not None
+                                and change_fraction <= FRAME_UNCHANGED_THRESHOLD
+                            )
+                        elif fp is None and prev_frame_fp is None and prev_frame_digest is not None:
+                            frame_unchanged = digest == prev_frame_digest
+                            change_fraction = 0.0 if frame_unchanged else 1.0
+                        if frame_unchanged:
                             same_frame_streak += 1
                         else:
                             same_frame_streak = 0
-                        prev_frame_hash = digest
+                        prev_frame_fp = fp
+                        prev_frame_digest = digest
+                    elif all(c.verb == "say" for c in commands if c.ok):
+                        pass  # say-only turn: no capture, does not feed frame streak
                     reason = None
                     if same_cmd_streak >= no_progress_limit:
                         reason = f"{same_cmd_streak} consecutive identical command turns"
                     elif same_frame_streak >= no_progress_limit:
                         reason = f"{same_frame_streak} consecutive turns with an unchanged screen"
+                        if change_fraction is not None:
+                            reason += f" (change={change_fraction:.4f} <= {FRAME_UNCHANGED_THRESHOLD})"
                     if reason:
                         result.stopped = "no_progress"
                         result.summary = f"no progress: {reason}"
                         record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
                         return result
+                    warn = None
+                    if same_cmd_streak == 2:
+                        unchanged_note = (
+                            "the screen did not change"
+                            if frame_unchanged
+                            else "the screen changed, so this may be intentional"
+                        )
+                        warn = (
+                            "Warning: you just sent the same command(s) twice in a row "
+                            f"and {unchanged_note}. Choose a different action or finish "
+                            "honestly instead of repeating it."
+                        )
+                    elif same_frame_streak == 2:
+                        warn = (
+                            "Warning: the screen has not visibly changed for two turns "
+                            f"(change={change_fraction:.4f}). Choose a different action "
+                            "or finish honestly instead of repeating yourself."
+                            if change_fraction is not None
+                            else "Warning: the screen has not visibly changed for two "
+                            "turns. Choose a different action or finish honestly."
+                        )
+                    if warn:
+                        turn.observations.append(warn)
+                        record({"turn": n, "kind": "warning", "text": warn})
+                        if results:
+                            obs, png0 = results[-1]
+                            results[-1] = (f"{obs}\n{warn}", png0)
 
             messages.append({"role": "assistant", "content": reply})
             if capture is None:
