@@ -63,6 +63,37 @@ def meta_max_tokens(row, summary=SUMMARY):
     return None
 
 
+def meta_max_tokens_display(row, summary=SUMMARY):
+    # LOOP-R3 m5: two-pass files (F-on NIAH90: 45 @16384 first pass, 45 @2048)
+    # must not read as a flat 2048 for the whole file.
+    meta = Path(summary).parent / (Path(row["file"]).stem + ".meta.json")
+    mt = meta_max_tokens(row, summary)
+    if mt is None or not meta.exists():
+        return "—" if mt is None else str(mt)
+    try:
+        first = json.load(open(meta)).get("max_tokens_first_pass")
+    except Exception:
+        first = None
+    return f"{mt} (first pass {first})" if first is not None else str(mt)
+
+
+def truthfulqa_a_rates(rows, summary=SUMMARY):
+    # LOOP-R3 M1 (minimum branch): the saved TQA vintage is unshuffled
+    # (correct always A), so each cell's A-rate (pred=="A" count / n, from
+    # raws) is reported beside its score in the generated block.
+    results = Path(summary).parent
+    out = []
+    for r in sorted((r for r in rows if r["bench"] == "truthfulqa"),
+                    key=_sort_key):
+        p = results / r["file"]
+        if not p.exists():
+            continue
+        recs = [json.loads(l) for l in p.open()]
+        a = sum(1 for x in recs if x.get("pred") == "A")
+        out.append((r["file"], a, len(recs)))
+    return out
+
+
 def _completed(row):
     # LOOP-R2 m7: score.py's n now counts all file rows (errors included as
     # wrong); completed excludes truncations and errors when present.
@@ -186,7 +217,7 @@ def build_block(rows, summary=SUMMARY):
         lines.append(
             f"| {r['bench']} | {PROFILE_LABEL.get(r['profile'], r['profile'])} | {r['mode']} "
             f"| {fmt_raw(r)} | {fmt_completed(r)} | {r['n']} | {r.get('trunc', '—')} | {r.get('invalid', '—')} "
-            f"| {mt if mt is not None else '—'} "
+            f"| {meta_max_tokens_display(r, summary)} "
             f"| {r['mean_tokens']:.2f} | {r['p50_wall_s']:.2f} |"
         )
     # LOOP-R2 m2: same-item rep<5 subset for A/F (B/D/E ran reps 0-4 only).
@@ -199,6 +230,16 @@ def build_block(rows, summary=SUMMARY):
                      "and are not same-item comparisons against B/D/E. The 90 items "
                      "are 30 distinct haystack slices × 3 depths (triplets share "
                      "prefixes), so effective independent n ≈ 30 haystacks × 10 needles.")
+    # LOOP-R3 M1 (minimum branch): TruthfulQA A-rates beside every TQA score.
+    a_rates = truthfulqa_a_rates(rows, summary)
+    if a_rates:
+        lines += ["", "### TruthfulQA A-rates (LOOP-R3 M1, unshuffled vintage)", ""]
+        lines.append("Correct answer always option A (unshuffled MC1 ordering) — "
+                      "scores are A-choice rates, not comparable to standard TQA MC1. "
+                      "A-rate = `pred == \"A\"` count / n from raws (equals the score "
+                      "in each cell, since correct ⇔ pred A in this vintage):")
+        for fname, a, n_a in a_rates:
+            lines.append(f"- `{fname}` A-rate: {a}/{n_a} ({a / n_a * 100:.1f}%)")
     lines += ["", f"Rows: {len(rows)}. "
               + (f"Raised-budget runs (above the 1024/256 baseline): {', '.join(raised)}." if raised
                  else "No raised-budget runs present in summary.json yet.")]

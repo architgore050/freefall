@@ -189,8 +189,11 @@ samples is ~the 29th order statistic).
 Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP, TruthfulQA MC1:
 300 items each; NIAH: 9), run with `evals/runner.py` (`run_core.sh` off/on,
 `run_extra.sh` low/medium): same items/prompts/order for every model/mode,
-greedy (temperature 0, top_k 1, seed 42), `max_tokens` 1024 (256 for NIAH,
-raised in reruns — see generated table). Thinking modes: `off` =
+greedy (temperature 0, top_k 1, seed 42), runner default 16384 thinking-on /
+1024 off (256 NIAH override removed, LOOP-R2 m1); still-truncating files
+rerun/merged at 24576 — see generated table. MMVP is scored as
+single-question accuracy (300 unique images, one question each);
+official MMVP pair scoring not used. Thinking modes: `off` =
 `enable_thinking: false` forced; `low`/`medium` = `enable_thinking: true` +
 `reasoning_effort: low|medium`; `xhigh` (A) and `on` (B/D/E/F) =
 `enable_thinking: true` + `reasoning_effort: xhigh` sent explicitly. Modes
@@ -216,7 +219,9 @@ n=45 core (first 5 reps/cell, `items/niah90-45.jsonl`) for pace — n is printed
 in every row. F-on NIAH90 items with prompt >16K tokens reran at
 `max_tokens` 2048 because Basalt rejects prompt+cap > 32768 (llama.cpp silently
 caps generation to the remaining context instead); F traces are ≤~800 tokens,
-so the cap does not bind (see meta). F hallucination cells were **not** rerun
+so the cap does not bind (see meta). llama.cpp caps generation at
+prompt+output ≤ ctx; effective budget for 30K cells is ctx−prompt, not the
+nominal 16384 (no trunc observed) (LOOP-R3 m7). F hallucination cells were **not** rerun
 (delta-testing: already trunc-0 at prior budgets; cited as-is).
 
 **LOOP-R2 M1/M2/M3 corrections (2026-12-25):** the original NIAH90 item set's
@@ -239,6 +244,21 @@ labels are invalid and must never be quoted; overall pass rates remain valid
 at actual (mostly deeper) positions. `prepare.py` now generates corrected
 positions for any future n=9 regeneration (the saved `niah.jsonl` items are
 unchanged).
+
+**LOOP-R3 M1 TruthfulQA caveat (2026-12-25, audit minimum branch):** the
+saved TruthfulQA vintage is unshuffled — correct answer always option A
+(unshuffled MC1 ordering) — scores are A-choice rates, not comparable to
+standard TQA MC1. `label_index == 0` for 300/300 items, so `correct ⇔
+pred == "A"` in every TQA file (a constant-A model would score 100%).
+The generated block below lists each cell's A-rate beside its score
+(A-rate = score in this vintage; e.g. F-on 89.0% = 267/300 A choices,
+A-off 79.3% = 238/300). Cross-profile TQA gaps partly rank A/position
+bias, not truthfulness. The runner letter regex is fixed to `[a-z]`
+bounded by `len(choices)` (was `[a-e]`; 103/300 items offer >5 choices)
+and `prepare.py` now shuffles choices per item (seeded,
+`choice_shuffle_seed` 20261225, copied into run metas) for any future
+regeneration; the saved items/results vintage above is unchanged and
+labelled, not rerun.
 
 <!-- BEGIN GENERATED: hallucination-matrix -->
 Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eval_tables.py` — do not hand-edit between the markers.
@@ -340,7 +360,7 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | off | 100.0% | 100.0% raw · 100.0% completed (45/45) | 45 | 0 | 0 | 1024 | 22.80 | 5.50 |
 | niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 100.0% raw · 100.0% completed (45/45) | 45 | 0 | 0 | 16384 | 584.11 | 9.52 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | off | 98.9% | 98.9% raw · 98.9% completed (89/90) | 90 | 0 | 0 | 1024 | 19.59 | 1.76 |
-| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 100.0% raw · 100.0% completed (90/90) | 90 | 0 | 0 | 2048 | 84.21 | 1.69 |
+| niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 100.0% raw · 100.0% completed (90/90) | 90 | 0 | 0 | 2048 (first pass 16384) | 84.21 | 1.69 |
 
 ### NIAH90 rep<5 subset (same items as B/D/E n=45 core)
 
@@ -349,6 +369,24 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 - `niah90-F-off` rep<5: 44/45 (97.8%)
 - `niah90-F-on` rep<5: 45/45 (100.0%)
 Full-90 A/F rows above include five extra needles (reps 5–9) and are not same-item comparisons against B/D/E. The 90 items are 30 distinct haystack slices × 3 depths (triplets share prefixes), so effective independent n ≈ 30 haystacks × 10 needles.
+
+### TruthfulQA A-rates (LOOP-R3 M1, unshuffled vintage)
+
+Correct answer always option A (unshuffled MC1 ordering) — scores are A-choice rates, not comparable to standard TQA MC1. A-rate = `pred == "A"` count / n from raws (equals the score in each cell, since correct ⇔ pred A in this vintage):
+- `truthfulqa-A-off.jsonl` A-rate: 238/300 (79.3%)
+- `truthfulqa-A-low.jsonl` A-rate: 228/300 (76.0%)
+- `truthfulqa-A-medium.jsonl` A-rate: 246/300 (82.0%)
+- `truthfulqa-A-xhigh.jsonl` A-rate: 235/300 (78.3%)
+- `truthfulqa-B-off.jsonl` A-rate: 234/300 (78.0%)
+- `truthfulqa-B-on.jsonl` A-rate: 248/300 (82.7%)
+- `truthfulqa-D-off.jsonl` A-rate: 231/300 (77.0%)
+- `truthfulqa-D-low.jsonl` A-rate: 235/300 (78.3%)
+- `truthfulqa-D-medium.jsonl` A-rate: 238/300 (79.3%)
+- `truthfulqa-D-on.jsonl` A-rate: 226/300 (75.3%)
+- `truthfulqa-E-off.jsonl` A-rate: 242/300 (80.7%)
+- `truthfulqa-E-on.jsonl` A-rate: 243/300 (81.0%)
+- `truthfulqa-F-off.jsonl` A-rate: 214/300 (71.3%)
+- `truthfulqa-F-on.jsonl` A-rate: 267/300 (89.0%)
 
 Rows: 62. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (24576), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (24576), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (24576), truthfulqa/D-medium (8192), truthfulqa/D-on (24576), truthfulqa/E-on (24576), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384), niah90/A-xhigh (16384), niah90/B-on (16384), niah90/D-on (16384), niah90/E-on (16384), niah90/F-on (2048).
 <!-- END GENERATED: hallucination-matrix -->
@@ -377,7 +415,8 @@ Caveats (see also §8):
   `actual_depth_chars`/`actual_depth_tokens` (max drift from claimed 0.027).
 - Best-per-benchmark (generated headline table; template-default thinking on
   completed): POPE F-on 94.3% (283/300), MMVP F-on 84.0%, TruthfulQA F-on
-  89.0%, NIAH90 100% (B/D/E both modes + F-on; A-xhigh 92.2% corrected-depth rerun). F hallucination cells
+  89.0% (an A-choice rate in the unshuffled vintage — LOOP-R3 M1 above),
+  NIAH90 100% (B/D/E both modes + F-on; A-xhigh 92.2% corrected-depth rerun). F hallucination cells
   are cited from the prior trunc-0 runs, not rerun (delta-testing).
 
 ## 5. Speech bench (SPEECH-BENCH-1, 2026-12-24)
@@ -535,6 +574,14 @@ shares the same RAM/image gates (`docs/report-inputs/live-eval-runs.md`).
   old rows kept in `superseded-trunc256/` and `superseded-16384/`. Two files
   (truthfulqa-E-on/D-on) are documented trunc-only merges (see §4); all other
   reruns are whole-file.
+- **TruthfulQA (LOOP-R3 M1)**: saved vintage is unshuffled — correct answer
+  always option A (unshuffled MC1 ordering) — scores are A-choice rates, not
+  comparable to standard TQA MC1. Per-cell A-rates are in the §4 generated
+  block (= score in this vintage). Runner regex fixed to `[a-z]` bounded by
+  `len(choices)`; `prepare.py` shuffles for future regeneration (saved
+  items unchanged, labelled not rerun).
+- **MMVP (LOOP-R3 m1)**: single-question accuracy; official MMVP pair
+  scoring not used.
 - **NIAH**: original n=9 is a SMOKE-labelled check only, and its claimed
   depths are false (LOOP-R2 M1 — overall rates valid, per-depth invalid).
   NIAH90 (n=90 for A/F, n=45 core for B/D/E) is labelled with n in every row;

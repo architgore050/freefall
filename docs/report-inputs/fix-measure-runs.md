@@ -56,7 +56,9 @@ needles/cities, distinct haystack slices; runner scoring at the time was
 contains-"sandwich" only — LOOP-R2 m3: runner now requires place+sandwich).
 On-mode `max_tokens` 16384 (off 1024). **LOOP-R2 M1 correction:** claimed
 depths in this section's item set were false (forward `"\n\n"` snap on a
-hard-wrapped corpus; max drift 0.70, mean 0.11, 45/90 items drift >0.03).
+hard-wrapped corpus; max drift 0.70, mean 0.11, 54/90 items drift >0.03
+char-based per LOOP-R3 m6 recompute — R2's 45/90 count was on a token
+basis, max/mean agree).
 Items were regenerated with exact-position insertion + `actual_depth_chars`/
 `actual_depth_tokens` stored, old items/results preserved under
 `items/superseded-depthbug/` + `results/superseded-niah90-depthbug/`, and all
@@ -67,14 +69,18 @@ original run are invalid — overall pass rates were valid at actual positions.
 past the 6 h threshold, so B/D/E ran the 45-item core (`niah90-45.jsonl`,
 reps 0–4, 5/cell). A/F ran full n=90. n is printed in every row/table.
 
+Task 2 table below: original depth-bug-vintage run; superseded — see
+`loop-R2-fixes.md` (LOOP-R3 m2). A-xhigh/F-off cells replaced with rerun
+values; other rows unchanged between vintages.
+
 | Profile | mode | n | correct | trunc | strict place-name rescore |
 |---|---|---|---|---|---|
 | A | off | 90 | 89 (98.9%) | 0 | 89/90 under both-required place+sandwich (LOOP-R2 m3 correction: the original "90/90" was the place-only rule); place-only = 90/90 |
-| A | xhigh | 90 | 85 (94.4%) | 0 | 85/90 (4 empty-content, 1 wrong; 26/30 @4K, 29/30 @16K, 30/30 @30K) |
+| A | xhigh | 90 | 83 (92.2%) | 0 | 83/90 rerun on corrected-depth items (LOOP-R3 m2; was 85/90 depth-bug vintage: 4 empty-content, 1 wrong; 26/30 @4K, 29/30 @16K, 30/30 @30K) |
 | B | off / on | 45 / 45 | 45 / 45 | 0 / 0 | 45/45 both |
 | D | off / on | 45 / 45 | 45 / 45 | 0 / 0 | 45/45 both |
 | E | off / on | 45 / 45 | 45 / 45 | 0 / 0 | 45/45 both |
-| F | off | 90 | 90 | 0 | 90/90 |
+| F | off | 90 | 89 (98.9%) | 0 | 89/90 rerun (LOOP-R3 m2; was 90/90 depth-bug vintage) |
 | F | on | 90 | 90 | 0 | 90/90 (see ctx-fit note) |
 
 Ctx-fit note (F-on): Basalt **rejects** prompt+cap > 32768 ("requests are

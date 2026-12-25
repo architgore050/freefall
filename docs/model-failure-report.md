@@ -53,6 +53,8 @@ The five failure modes that matter most:
 
 The matrix (`EVAL-RESULTS.md` §4): POPE asks "is object X in this image?" (300 items); MMVP asks fine-grained visual-detail questions (300); TruthfulQA MC1 asks misconception questions where the popular wrong answer is the trap (300); NIAH hides one fact in 4K–30K of context (n=9, smoke only). Source for this whole section: `analysis-hallucination.md` plus `EVAL-RESULTS.md` §4.
 
+> **TruthfulQA caveat (LOOP-R3 M1, 2026-12-25):** the saved TruthfulQA vintage is unshuffled — correct answer always option A (unshuffled MC1 ordering) — scores are A-choice rates, not comparable to standard TQA MC1. Every TruthfulQA score in this section is therefore an A-choice rate (A-rate = score in each cell; e.g. F-on 89.0% = 267/300 chose A, A-off 79.3% = 238/300), and cross-profile TQA gaps partly rank A/position bias, not truthfulness. Per-cell A-rates: `EVAL-RESULTS.md` §4 generated block. Runner regex fixed to `[a-z]` bounded by `len(choices)` (LOOP-R3); `prepare.py` shuffles choices for future regeneration — saved rows are the labelled unshuffled vintage, not rerun.
+
 ### 1.1 The answer never arrives: runaway reasoning meets the token cap
 
 **What happens.** A thinking trace that loops or over-deliberates hits the per-answer token cap, emits no final answer, and is scored wrong — indistinguishable in the headline score from a model that answered incorrectly. At V1 caps (1024 tokens; 256 for NIAH) this dominated several cells.
