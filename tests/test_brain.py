@@ -273,7 +273,8 @@ def test_wait_turns_reset_the_identical_command_streak(tmp_path: Path):
     # Repeated literal `wait` lines would trip no_progress without the reset.
     seen, execute = recorder()
     replies = ["press return", "press return", "wait 5", "wait 5", "wait 5", "wait 5", 'done "loaded"']
-    result = brain.run("load then finish", scripted(replies), execute, max_turns=10, trace_path=tmp_path / "t.jsonl")
+    # done_check=True: integration with HI-09 trust semantics (default is unverified).
+    result = brain.run("load then finish", scripted(replies), execute, max_turns=10, trace_path=tmp_path / "t.jsonl", done_check=lambda s, t: True)
     assert result.done and result.stopped == "done"
     assert [c.verb for c in seen] == ["press", "press", "wait", "wait", "wait", "wait", "done"]
 
@@ -292,6 +293,7 @@ def test_wait_turns_reset_the_unchanged_frame_streak(tmp_path: Path, monkeypatch
     result = brain.run(
         "loop", lambda m: next(replies), lambda cmd: "executed",
         max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+        done_check=lambda s, t: True,  # HI-09 integration: default done is unverified
     )
     assert result.done and result.stopped == "done"  # not no_progress
 
