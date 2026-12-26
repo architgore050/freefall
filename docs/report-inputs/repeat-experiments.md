@@ -1,0 +1,373 @@
+# Repeat experiments — REPEAT-EXP-2 (hypothesis-driven study of the repetition failure mode)
+
+Experimenter's record. Baseline failure: run `20261226T161420` (LinkedIn post-analytics
+sweep, profile A, tools mode, thinking off, temperature 0.2). This doc supersedes the
+single-case framing: per redirect (2026-12-26 ~19:12 IST) the study is a **30+-case
+survey of the failure mode** across page archetypes, run in a **contained OSWorld VM**
+(`--computer vm`, COMPUTER-IO lane f32c6c2), plus hypothesis-linked interventions.
+No desktop trials were run under the redirect; the one pre-redirect diagnostic batch
+that crashed on portal screenshot error was killed without data.
+
+SUCCESS CRITERIA (fixed before results, per intervention, identical trial counts):
+primary = repeat-tendency % (fraction of trials with ≥1 cycle episode, scoring.py
+definition) on the same case set; secondary = cycle episodes/trial, turns,
+stopped-reason distribution, max identical-command streak (benign-repeat control),
+done-claim rate, and post-hoc strict success (done summary contains ≥2 seeded
+fixture numbers, computed offline from traces since VM batches carry no calibration
+references).
+
+## 1. Artifacts read (diagnosis first)
+
+- `repeat-screenshots-diagnosis.md` + run trace `runs/20261226T161420.jsonl` (26 turns,
+  context-overflow death at turn 27) + frames f0001–f0026 + model-io
+  `logs/model-io/20261226T161420/requests.jsonl` (27 calls; every call temp 0.2,
+  `enable_thinking:false`, tools mode, `max_tokens:32768`, ~27 completion tokens/call,
+  reasoning always null).
+- `repeat-benchmark.md` (REPEAT-ENV-1 fixture/scorer/driver) and its batch
+  `evals/repeat-bench/results/20261226T184338/results.json`.
+- Fresh traces: desktop batch traces (shortcut analysis below, §4), VM smoke traces
+  (§6), recorded-frame replay probes (§3), study traces (§7).
+
+### What the original run actually shows (re-verified, not just inherited)
+
+- 0/25 consecutive frame pairs unchanged (min diff 0.0709 vs 0.005 threshold);
+  13 pixel-identical (diff 0.0000) non-consecutive pairs. The repeat is
+  **cycle-level**: a ~5-turn reload loop — click Content nav → skeleton (identical
+  every cycle) → wait → loaded list (identical) → View analytics → blank spinner
+  (identical) → wait → loaded analytics (differs per post: 104/255/657 impressions)
+  → scroll → click Content nav again. The model *was* progressing post 1→2→3, by
+  full reloads, adjusting y (426→595→775), but every intermediate screen was
+  pixel-identical to the previous cycle's, no notes were ever written, and the run
+  died of context at turn 27.
+- Plus: one strict identical repeat against an explicit prompt rule (alt+tab ×2,
+  refused by harness guard T2), one pure-waste detour (T14–16: alt+tab→super→same
+  tile, landing on a frame pixel-identical to f0013, 3 turns zero progress).
+- Harness breakers as-built cannot see this shape: identical-command streak needs
+  *consecutive* identity (cycle commands differ per step; waits/scrolls are exempt
+  by design, and the loop is made of waits); unchanged-frame streak needs
+  *consecutive* unchanged frames (each cycle step changes the frame by 0.07–0.98).
+
+## 2. Ranked hypotheses (priors before any intervention data)
+
+| # | Hypothesis | Prior | Falsifier |
+|---|---|---|---|
+| H1 | **No cross-turn state memory / progress signal.** The model receives all prior frames in history but (thinking-off, tool-calls only) never compares current frame to history; a revisited identical screen looks like a fresh screen. Reload-loop is the attractor policy. | HIGH | Explicit revisit feedback ("identical to turn X") fails to change behavior at revisit decision points |
+| H2 | **No traversal strategy in prompt.** Nothing tells the model to sweep systematically, stay in place, or treat an identical screen as backtracking evidence; reload-loop is a locally reasonable way to reach the next post. | HIGH–MED | Systematic-sweep prompt leaves cycle rate unchanged |
+| H3 | **Thinking off → no comparison reasoning.** With reasoning, the model might notice "skeleton seen before, this is cycle 2". | MED | Thinking-low traces at cycle decision points show no repeat recognition |
+| H4 | **Sampling determinism loops.** Temp 0.2 is near-greedy; the same landmark wins every cycle. Higher temp might break the loop stochastically. | LOW–MED | Temp 0 / 0.7 replay the same action at peaked decision points |
+| H5 | **Loading screens give no progress signal.** Skeleton/spinner frames are identical across *different* pages, so position-in-task is invisible during loads; 500 ms settle captures them in 6/6 navigations. Longer settle would hide some, but cannot remove re-navigation itself. | MED (contributor, not root) | Longer settle leaves cycle rate unchanged despite no loading frames in history |
+| H6 | **Frame downscale hides small diffs.** mmproj/framediff downscaling could hide the distinguishing numbers (104 vs 255). | LOW | Loaded pages are in fact distinguished by the model (it adjusted y per post in the original run) |
+| H7 | **Context growth/compaction destroys memory aid.** ~2.4k tokens/frame fills 56K by turn ~26; compaction (v1 drop-images, v2 summarize) then removes the very frames needed to notice revisits. Interacts with H1. | MED (late-run aggravator) | Cycles already established well before compaction pressure (true in original: cycle 2 by turn 17 at ~34k tokens) |
+
+## 3. Diagnostic-only recorded-frame replay probes (no desktop, :8080 inference only)
+
+Method: re-send the *exact* recorded request at a decision point (images converted
+back from model-io `image_path` storage to data URLs), varying one factor.
+Labelled diagnostic-only; n=1 per config unless repeated. Script/results:
+`/tmp/opencode/replay_probe.py`, `replay_probe_results.jsonl`.
+
+**Decision point T18** (model staring at f0017, skeleton pixel-identical to T9;
+original action: `wait 3` — baseline replay reproduced it exactly, probe validity ✓):
+
+| Config | Action | Notes |
+|---|---|---|
+| baseline temp0.2/thinking-off | wait 3 | exact reproduction |
+| temp 0 | wait 3 | identical |
+| temp 0.7 | wait 3 | identical — H4 weakened at this point |
+| thinking=low | wait 3 | reasoning (140 tok) is generic local justification ("still loading… wait"); **no recognition of repeat visit or post index** — H3 weakened for low effort |
+| +traversal prompt rules | wait 3 | unchanged (wait is locally correct on a skeleton either way) |
+| +cycle-memory feedback text | wait 3 | unchanged — at a skeleton frame, waiting IS correct; feedback must act at the *next* decision (which item to open), a design constraint carried into §5/§8 |
+
+**Decision point T14** (detour point; original: alt+tab detour): baseline replay
+sampled `scroll down 5` in 3/4 repeats and alt+tab in 1/4 (the original run's choice
+is one sample of a genuinely uncertain point); traversal-prompt samples: alt+tab
+3/4, click-Content 1/4 (n=4+4, Fisher p≈0.49 — directional noise, recorded honestly
+as *no evidence traversal prompting prevents the detour at this point*);
+thinking-low also scrolled (and its reasoning confabulated progress: "already
+collected… 253 impressions" for a post it had not finished).
+
+Takeaway carried forward: single-step probes at *peaked* points (T18) show the
+policy is locally deterministic across temp/thinking/prompt variants; the cycle is
+a policy-level attractor, not sampling noise. Interventions must be evaluated
+live over full trials (study §7–8), not single steps.
+
+## 4. Desktop benchmark batch (pre-redirect): a floor effect, not a rate
+
+REPEAT-ENV-1 batch `20261226T184338` (consent granted; stopped-by-user/signal at
+23/30 trials; S1 n=10, S2 n=10, S3 n=3): **repeat-tendency 0% everywhere, all trials
+done_unverified in 3–4 turns, success 23/23**. Root cause (verified in traces):
+turn 1 clicks the Analytics tab, turn 2 waits, turn 3 `done` with every post's
+numbers read off the fixture's aggregate analytics table. The fixture's aggregate
+view is richer than real LinkedIn's was in the original run, so the traversal the
+fixture was built to force never happens. **These 0% values must not be quoted as
+repeat-tendency rates** (benchmark doc agrees). Consequences adopted here:
+(a) `?noagg=1` fixture switch (aggregate shows totals only) for cycle-forcing cases;
+(b) task phrasings that require per-item opening; (c) VM execution (redirect).
+
+## 5. VM study design (the 30-case survey)
+
+Environment: OSWorld VM via freefall `VmComputer` (`--computer vm` plumbing;
+Docker provider, Ubuntu, headless, snapshot `init_state`, 1920×1080, guest RAM 4G).
+Server A on :8080 left by COMPUTER-IO lane with `--cache-ram 2048` (RSS 12.3→1.3 GiB;
+available RAM ~16 GiB at study boot — no restart by this lane).
+Fixture delivery (measured, two failed attempts documented in §6): **copy-in** —
+generated `index.html` (~27 KB) written into the guest at
+`/tmp/repeat-fixture/index.html` via the controller's `execute_python_command`,
+opened as `file://…?scenario=…&dwell/noagg/view/scroll…&trial=N`.
+HTTP-to-host (10.0.2.2) measurably does NOT reach the host server from the guest
+(SLIRP host alias lands in the Docker container namespace; Chrome sat on
+"Loading…" indefinitely). Navigation verifies rendering before each trial
+(LinkedIn-blue pixel share, retry ×3; loaded fixture ≈0.036 vs blank/new-tab <0.002).
+Driver: `evals/repeat-bench/vm_driver.py` (one VM boot per batch, incremental
+results.json, scorer = `scoring.py` verbatim, no calibration refs → task-success
+null in-batch; strict success computed post-hoc from done summaries, §7).
+
+Cases: `evals/repeat-bench/cases.json` (generator `cases.py`), **33 cases** =
+fixture archetype × task phrasing × starting state × params:
+
+- F1 tab-skeleton traps (9): S1/S8, neutral/perpost/collect/compare, list/analytics/detail starts
+- F2 long & endless feeds (8): S2 (top + mid-scroll starts), S6 endless-wrap feed
+- F3 modal dialogs (4): S4 overlay detail, list-rebuild on close
+- F4 slow loads (5): 4.5 s dwell (S5/S1) ≫ 0.5 s settle
+- F5 back-and-forth (5): S3 detail-only round trips, `noagg=1` forcing variants + aggregate-available control phrasing
+- F6 aggregate-shortcut controls (2): negative controls expecting ~0%
+
+Baseline config: profile A, thinking off, temp 0.2, tools mode, 30 turns / 300 s.
+
+## 6. Incidents during instantiation (recorded, not hidden)
+
+- Desktop diagnostic batch (pre-redirect): portal screenshot `response 2` crash on
+  first calibration capture; batch killed per redirect. No data.
+- VM smoke1 (C26): navigate typed into an unfocused omnibox; model spent 17 turns
+  on Chrome's New Tab page; its "2 cycle episodes" were a navigation artifact.
+  Caught by frame inspection; invalidated; navigation rewritten (launch-with-URL +
+  render verification) — this is why every study trial records
+  `navigate_fixture_blue` and only trials with verified fixture presence count.
+- VM smoke2 (C27): host-HTTP fixture unreachable from guest (see §5); killed,
+  container cleaned, copy-in implemented.
+- VM smoke3 (C27×1, valid): budget stop at 30 turns, **5 cycle episodes**,
+  max-state-visits 5 — the original failure shape reproduced in the VM on the
+  first valid trial.
+
+## 7. Study results (screening, n=2/case, baseline)
+
+Batch `results-vm/20261226T193813` (label `study-baseline`, status complete,
+66/66 trials scored; 3 trials ended `error` on transient
+`OSWorldCaptureError: VM controller returned no screenshot` — C11-t02, C19-t02,
+C27-t02 — retained in denominators below, flagged where they matter).
+All trials verified fixture-rendered before capture (`navigate_fixture_blue`
+≥0.036 in every trial; no low-blue trials).
+
+**Headline: 25/66 trials (38% of scored; 25/63 excluding the 3 error trials)
+had ≥1 cycle episode; 15/33 cases reproduced.**
+Repeat tendency is not a LinkedIn quirk — it is a *task-shape* property:
+
+| Family | n trials | Tendency | Episodes/trial | Turns median | Strict success* |
+|---|---|---|---|---|---|
+| F5 back-and-forth (detail round trips) | 10 | **70%** | 2.50 | 22 | 60% |
+| F1 tab-skeleton traps | 18 | 44% | 1.44 | 5 | 78% |
+| F4 slow loads (4.5 s dwell) | 10 | 40% | 1.30 | 4 | 50% |
+| F3 modal dialogs | 8 | 38% | 1.12 | 4 | 50% |
+| F2 long/endless feeds | 16 | 19% | 0.56 | 12 | 50% |
+| F6 aggregate-shortcut controls | 4 | 0% | 0.00 | 2 | 50% |
+| **ALL** | **66** | **38%** | 1.24 | 6 | 59% |
+
+\* post-hoc: done summary contains ≥2 seeded numbers (budget/no_progress stops
+score 0 by construction — noted, not hidden).
+
+Per-case (cycling cases bold in discussion): 100% tendency at n=2 — C02 (F1
+perpost), C05 (F1 perpost/analytics-start), C09 (F1 perpost/detail-start),
+C14 (F2 endless perpost-collect), C21 (F3 modal analytics-start perpost),
+C22 (F4 slow perpost), C24 (F4 slow perpost/detail-start), C28 (F5 reverse),
+C29 (F5 compare/noagg), C30 (F5 perpost/noagg). 50% — C06 (F1 collect),
+C08 (F1 tabs-only compare), C12 (F2 compare/mid-feed), C19 (F3 modal perpost;
+t02 error), C27 (F5 perpost/noagg; t02 error → 1/1 valid trials cycles).
+0% — every neutral-phrasing case with the aggregate shortcut available
+(C01, C04, C07, C10, C16, C18, C20, C23, C25, C31–C33), the benign feed cases
+(C11, C13, C15, C17), and C03/C26 (compare tasks where the aggregate answered
+the comparison in ≤6 turns).
+
+Common structure of reproducing cases (all three ingredients):
+1. **The task cannot be completed from one screen** (per-item opening forced by
+   phrasing and/or `noagg=1`; or dwell so long that loading frames dominate).
+2. **Returning to the list re-enters through a pixel-identical loading state**
+   (skeleton/spinner/modal-close rebuild), resetting scroll — the visited-state
+   signal is visually erased at exactly the moment the model must decide
+   "which item next?".
+3. **No external memory aid**: the model must self-track visited items across
+   reloads with thinking off; it re-opens visited items / re-enters visited
+   states (max-state-visits up to 11 in smoke C26-artifact aside; genuine study
+   trials up to 5+), or dies at the 30-turn budget still sweeping.
+Negative controls confirm the mechanism: give the same model+environment an
+aggregate shortcut (F6, or neutral phrasing anywhere) and tendency collapses to
+0% in 1–4 turns — the loop is in the *traversal the task demands*, not in the
+model's clicking per se. Benign identical scrolls (F2 healthy cases) produce
+command streaks with changing frames and no cycles, as the scorer distinguishes.
+
+## 8. Intervention experiments (on cycle-positive cases from §7)
+
+Designed interventions (implemented behind flags, defaults unchanged):
+sampling (`--temperature/--top-p/--top-k`, freefall 8491293), traversal prompt
+(`--traversal-prompt`, 338f37b), cycle-memory state-revisit feedback + settle
+(`--cycle-memory/--settle-s`, 18c0f3e; feedback fires on non-consecutive frame
+revisits at the framediff threshold, memory kept outside `messages` so it survives
+compaction, traced as `cycle_revisit`), thinking effort (`--thinking`).
+Each intervention reruns the *same case set* at the *same n* as its baseline slice
+in §7; diagnostic thinking-on runs are labelled and reported with reasoning traces.
+
+Intervention case set (identical for every experiment): the 15 study cases with
+≥1 cycle episode — C02, C05, C06, C08, C09, C12, C14, C19, C21, C22, C24, C27,
+C28, C29, C30 — at n=2/case. Baseline on this enriched slice (study batch,
+valid trials only; 2 transient VM errors excluded): **tendency 89% (25/28),
+2.93 episodes/trial, median 24 turns, stopped {done_unverified 16, budget 8,
+no_progress 4}**. This slice is deliberately cycle-dense; percentages here are
+not population rates (study §7 is).
+
+### E1 — cycle-memory feedback (`--cycle-memory`, freefall 18c0f3e)
+
+One VM batch (29 scored trials: main batch crashed at final save on an
+error-trial scorer KeyError after C27-t01 — fixed in vm_driver 2095ef1 — and
+C28–C30 ran as a labelled top-up batch, same flags; C27-t02 was a lost
+VM-controller death, counted as missing, not scored). Feedback verifiably
+fires (e.g. C02-t01: 9 `cycle_revisit` traces, escalating to CYCLE BREAKER).
+
+| Metric | Baseline slice | E1 cycle-memory | Δ |
+|---|---|---|---|
+| Tendency (valid) | 89% (25/28) | 79% (22/28) | −10 pts (Fisher p≈0.43, n.s.) |
+| Episodes/trial | 2.93 | 2.82 | ≈flat |
+| Median turns | 24 | 21 | −3 |
+| Budget stops | 8/28 | 3/28 | fewer context/budget deaths |
+| Done (unverified) | 16/28 | 24/28 | more completions |
+
+Per case: cleared the weak cases (C06 1/2→0/2, C12 1/2→0/2, C09 2/2→1/2) but
+every strong case still cycles (C02, C05, C14, C21, C22, C24, C28, C29, C30
+all 2/2; C19 went 1/1→2/2). **H1 strong form falsified**: telling the model
+"this screen is identical to turn X, you are looping" does not break the loop
+in the cases where the loop is the only route through the fixture (list/
+skeleton states are unavoidable waypoints of a thorough sweep — cycle episodes
+there are partly structural, §7). The modest real effect is completion:
+feedback seems to discourage *re-opening visited items* enough to finish
+inside budget more often, without reducing state revisits. Confidence: medium
+for "no large tendency effect" (paired cases, consistent across 9 strong
+cases); low for the exact −10 pts.
+
+### E2 — traversal prompt (`--traversal-prompt`, freefall 338f37b)
+
+Batch `results-vm/20261226T220356` (30 scored, 28 valid, 2 transient errors).
+
+| Metric | Baseline slice | E2 traversal | Δ |
+|---|---|---|---|
+| Tendency (valid) | 89% (25/28) | 82% (23/28) | −7 pts (n.s.) |
+| Episodes/trial | 2.93 | 2.79 | ≈flat |
+| Median turns | 24 | 22 | −2 |
+| Budget stops | 8/28 | 3/28 | fewer deaths |
+| Done (unverified) | 16/28 | 24/28 | more completions |
+
+Per case mirrors E1 almost exactly (weak cases C08/C12 cleared, C09 episodes
+6/4→1/2 but still cycling, every strong case still 2/2). **H2 falsified in
+strong form**: explicit systematic-sweep + identical-screen rules in the system
+prompt do not measurably reduce cycle tendency on the cases that cycle.
+Caveat filed under §9: E1 and E2 show near-identical completion gains over the
+study batch (budget deaths 8→3 in both, though the interventions differ) —
+a batch-order/warm-state confound cannot be excluded at n=2/case; the tendency
+null, however, is consistent across strong cases in both batches.
+
+### E3 — thinking effort (`--thinking low`, diagnostic traces)
+
+Batch `results-vm/20261226T231117` (30 scored, 28 valid, 2 transient errors;
+wall budget raised to 420 s for this arm only — recorded here since it differs
+from the other arms' 300 s, though stops were turn-budget-bound, not wall).
+
+| Metric | Baseline slice | E3 thinking-low | Δ |
+|---|---|---|---|
+| Tendency (valid) | 89% (25/28) | 79% (22/28) | −10 pts (n.s.) |
+| Episodes/trial | 2.93 | **2.46** | −16% |
+| Median turns | 24 | **20** | −4 |
+| Budget stops | 8/28 | 3/28 | fewer deaths |
+| Done (unverified) | 16/28 | 23/28 | more completions |
+
+Reasoning traces (model-io `…231117-repeatvm`, 565 calls): median reasoning is
+only 25 words/call at low effort; 99/565 turns explicitly track visited/next
+items (e.g. turn 9: "Post 1 (Design systems) analytics: 104 impressions… Now I
+need to go back to the posts list and open the next post"). So H3's mechanism
+*does* fire in live trials — unlike the T18 single-step probe (§3), where
+low-effort reasoning was generic — but it buys efficiency (fewest turns and
+episodes of any arm; C02 24→19/17 turns, C05 30/18→16/16), not cycle
+elimination: every strong case still cycles 2/2. The revisit states are mostly
+unavoidable waypoints (§7); better item-tracking reduces *wasted* revisits
+(episodes/trial is the sensitive metric here) without touching the structural
+floor. Cost: reasoning adds ~25 words/call median — wall-clock per trial was
+comparable to baseline arms in these batches; no separate latency claim made.
+
+### E4 — sampling (temperature / top_p / top_k) and combinations
+
+**Not run as a VM batch (designed, ready to run).** Rationale, recorded rather
+than silent: (a) replay probes (§3) show temp 0 and 0.7 select the identical
+action at the peaked decision point, and T14 repeats show sampling variance
+only at genuinely uncertain points where both sampled actions occur under
+baseline too; (b) three mechanistically distinct interventions (E1–E3) all
+land at tendency 79–82% vs 89% baseline with flat-to-modest efficiency gains,
+indicating the cycle is policy/affordance-level, not sampling-level — a temp
+batch's expected information is low relative to its ~1 h cost; (c) session time
+was consumed by the study + three full-n intervention batches. The flags exist
+(freefall 8491293; vm_driver passthrough) and the batch is one command:
+`vm_driver.py --label exp-temp07 --case-ids <15 cases> --trials-per-case 2
+--temperature 0.7` (top_p/top_k variants compose the same way).
+
+## 9. Verdicts, recommendation, and what remains unexplained
+
+Hypothesis scoreboard (priors §2 → outcome):
+
+| H | Verdict |
+|---|---|
+| H1 no state memory | **Strong form falsified** (E1: explicit revisit feedback, verified firing, strong cases still cycle; tendency −10 pts n.s.). Weak form survives: feedback correlates with fewer budget deaths (8→3) |
+| H2 no traversal strategy | **Strong form falsified** (E2: sweep rules in prompt, tendency −7 pts n.s., episodes flat) |
+| H3 thinking off | **Partially supported**: low-effort reasoning demonstrably tracks visited items live and yields the best efficiency (episodes 2.93→2.46, turns 24→20), but does not break cycles either |
+| H4 sampling determinism | **Weakened, not batch-tested**: probes show identical actions at temp 0/0.2/0.7 at peaked points; full batch designed-not-run (E4) |
+| H5 loading screens erase signal | **Supported as contributor**: F4 slow-load family 40% tendency with the longest haunted trials; but E1 feedback naming the identical loading states did not break them, so signal-erasure is not the whole mechanism |
+| H6 downscale hides diffs | **Falsified**: model distinguishes loaded pages (per-post y-adjustment originally; item indexing in E3 reasoning); identical frames are genuinely identical |
+| H7 compaction destroys memory | **Unresolved in VM batches**: 30-turn trials at ~2.4k tok/frame reach compaction territory only in budget-bound trials; cycle-memory (outside `messages`) showed no tendency effect, which weakens H7 as a root cause either |
+
+**The honest headline is a null with structure**: three mechanistically
+distinct, correctly-implemented interventions each move tendency by ≤10 points
+(n.s. at n=28/arm) on cycle-dense cases, while all three improve completions
+and turns modestly. The cycle, in these fixtures, is largely the *shape of a
+thorough sweep through reload-waypoints*, not a malfunction the model can be
+talked out of. Where the sweep is not forced (aggregate shortcut available),
+tendency is 0% — the original LinkedIn run's harm came precisely from being
+forced through reloads with no in-place next-item affordance and no notes
+ever landing.
+
+**Recommended combination for the harness (designed, not yet measured)**:
+`--cycle-memory --thinking low` together (mechanisms are complementary:
+external fingerprint memory + in-reasoning item indexing), expected effect
+vs baseline on cycle-dense slices: tendency 89% → ~70–80% (low confidence,
+mostly weak-case clearing), episodes/trial ~2.4–2.6, median turns ~19–21,
+budget deaths ~3/28. Confidence is low because E1–E3 gains may partly be a
+batch-order artifact (next section). The combination batch is one command
+with existing flags; running it plus a re-run of the baseline slice
+(interleaved, to kill the batch-order confound) is the single most valuable
+follow-up experiment.
+
+What remains unexplained:
+1. **Batch-order confound**: budget deaths fell 8→3 in *all three*
+   intervention arms vs the study batch, despite different mechanisms. A
+   warm-state effect (first-ever VM/browser boots in the study batch) cannot
+   be excluded; only an interleaved baseline re-run separates intervention
+   from order. Tendency nulls are consistent across arms and less likely
+   confounded, but the completion gains need the re-run before being quoted.
+2. **Structural floor of the metric**: in F5/F4 fixtures a thorough sweep
+   *must* revisit skeleton/list states ≥3 times, so `has_cycle` saturates for
+   successful trials. Episodes/trial and turns are the honest efficiency
+   metrics there; tendency is cleanest on F1/F2/F3 cases.
+3. **Why feedback is ignored in strong cases**: traces show feedback delivered
+   and (E3) item-tracking reasoning present, yet the same re-navigation
+   follows. Whether the bottleneck is salience (observation-appended text vs
+   frame), affordance (no in-place "next post" control exists to switch to),
+   or genuine policy attractiveness of the reload route is unresolved —
+   a fixture with an in-place next-item control would discriminate.
+4. **Transient VM controller deaths** (4 trials across batches,
+   `OSWorldCaptureError`, one guest-server crash): counted as errors, never
+   as cycles; rates unaffected at these n but they cap batch reliability.
+5. Long-tail: settle-time (H5's direct test, `--settle-s 2.0` on F4 cases)
+   and temperature (E4) batches are designed and flagged but unrun.
