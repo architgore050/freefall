@@ -539,6 +539,27 @@ def run(
                             }
                         )
                     return result
+                # Alt+Tab MRU guard (2026-12-26): a second CONSECUTIVE
+                # alt+tab only bounces between the two most recent windows;
+                # refuse it (not executed) with the overview procedure so the
+                # model picks super+click instead of toggling forever.
+                if (
+                    cmd.ok
+                    and cmd.verb == "press"
+                    and "".join(str(cmd.args.get("text", "")).lower().split()) == "alt+tab"
+                    and prev_cmd_key == (cmd.line,)
+                ):
+                    obs = (
+                        "ERROR: alt+tab refused: it only toggles the two most "
+                        "recent windows, and you just pressed it. Press super "
+                        "instead (Activities overview shows every window as a "
+                        "tile), look at the frame, then click the target tile."
+                    )
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "observation", "text": obs})
+                    pending_error, pending_error_verb = obs, cmd.verb
+                    results.append((obs, None))
+                    continue
                 # MD-37 blind-first-click guard, live mode only: never click
                 # blind. Refuse, capture a frame, and send it back to look at.
                 if live and not sent_frame and cmd.ok and cmd.verb == "click":

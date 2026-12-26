@@ -433,6 +433,30 @@ def test_unknown_command_attempt_is_not_spoken_as_answer(tmp_path: Path):
     assert "frobnicate" in messages_seen[1][-1]["content"] or "ERROR" in messages_seen[1][-1]["content"]
 
 
+def test_second_consecutive_alt_tab_refused_with_overview_hint(tmp_path: Path):
+    # 2026-12-26 incident: alt+tab pressed 3x toggled the MRU pair forever.
+    # First alt+tab executes; the immediate repeat is refused (not executed)
+    # with the super-overview procedure in its observation.
+    seen_msgs = []
+
+    def chat(messages):
+        seen_msgs.append([dict(m) for m in messages])
+        return ["press alt+tab", "press alt+tab", "press super", 'done "found it"'][len(seen_msgs) - 1]
+
+    rec, execute = recorder()
+    result = brain.run(
+        "find brave", chat, execute, max_turns=6,
+        trace_path=tmp_path / "t.jsonl", done_check=lambda s, t: True,
+    )
+    assert result.done
+    verbs_executed = [c.verb for c in rec]
+    assert verbs_executed.count("press") == 2  # first alt+tab + super; repeat refused pre-executor
+    assert rec[1].args.get("text") == "super"  # second EXECUTED press is super, refusal never reached executor
+    hist = seen_msgs[2]
+    joined = "\n".join(str(m.get("content", "")) for m in hist)
+    assert "Activities overview" in joined
+
+
 def test_compaction_bounds_history_and_is_traced(tmp_path: Path):
     sizes = []
 

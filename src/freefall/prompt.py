@@ -18,6 +18,7 @@ Commands:
   done SUMMARY   finish: SUMMARY says what actually happened
 
 Rules:
+- FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step. Send a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
@@ -60,6 +61,7 @@ Commands:
   done SUMMARY   finish: SUMMARY says what actually happened
 
 Rules:
+- FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step. Send one or a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
@@ -103,6 +105,7 @@ or prose explanations. After each tool result, decide the next call; send
 what actually happened, including failures.
 
 Rules:
+- FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
@@ -132,6 +135,7 @@ or prose explanations. After each tool result, decide the next call; send
 what actually happened, including failures.
 
 Rules:
+- FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
