@@ -10,6 +10,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .commands import Command, suffix_for
+
+# HI-02 scroll magnitude: portal axis units per model tick. Sign convention
+# (positive = down/right) and this magnitude are calibrated by the supervised
+# live tick test — one constant to flip/tune.
+SCROLL_VALUE_PER_TICK = 1.0
 from .desktop import Desktop
 from .portal import PortalError
 
@@ -198,6 +203,14 @@ class Live:
             if cmd.verb == "press":
                 self.desktop.key(cmd.args["text"])
                 return f"pressed {cmd.args['text']}{suffix_for(cmd, posted=True)}"
+            if cmd.verb == "scroll":
+                # HI-02: portal axis 0=vertical/1=horizontal, positive =
+                # down/right. Magnitude per tick is this one constant —
+                # calibrate sign/length in the supervised live tick test.
+                axis_sign = {"down": (0, 1.0), "up": (0, -1.0), "right": (1, 1.0), "left": (1, -1.0)}
+                axis, sign = axis_sign[cmd.args["direction"]]
+                self.desktop.scroll(axis, sign * cmd.args["ticks"] * SCROLL_VALUE_PER_TICK)
+                return f"scrolled {cmd.args['direction']} {cmd.args['ticks']}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "wait":
                 # Brain captures the post-action frame after this returns.
                 time.sleep(cmd.args["seconds"])

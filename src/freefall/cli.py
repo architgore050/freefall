@@ -152,6 +152,7 @@ def _run(args: argparse.Namespace) -> int:
             # HI-16: initial_frame omitted (None) - default-on with capture.
             live=args.live,
             max_wall_time_s=args.max_wall_time,
+            compact_threshold_tokens=args.compact_threshold_tokens,
             # MD-35 (assumed): `run` is action-required by default; a Q&A
             # caller (describe-screen) declares --answer-allowed.
             answer_allowed=args.answer_allowed,
@@ -212,6 +213,7 @@ def _voice(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             trace_path=session.trace,
             max_wall_time_s=args.max_wall_time,
+            compact_threshold_tokens=args.compact_threshold_tokens,
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -310,6 +312,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     # task, whichever ends first, plus brain.run's no-progress breaker.
     p.add_argument("--max-turns", type=int, default=500, help="turn budget per task (default 500)")
     p.add_argument("--max-wall-time", type=float, default=3600.0, help="wall-clock cap per task in seconds, 0 disables (default 3600)")
+    p.add_argument("--compact-threshold-tokens", type=int, default=40000, help="compact history when estimated tokens exceed this, 0 disables (default 40000)")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")

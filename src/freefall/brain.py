@@ -87,6 +87,69 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
     return any(word in s for word in _ACK_WORDS)
 
 
+# --- context compaction (user, 2026-12-26: must-have for long tasks) --------
+# Append-only history fills a 56K window in ~30-50 framed turns. Compaction
+# is deliberately cheap: NO summarization model call — drop the middle turns
+# (and their frames), keep system + task + the last few turns verbatim. The
+# one cost is a re-prefill of the kept suffix (prefix changes), amortized
+# over the turns the compaction buys back. Token counts are estimates
+# (chars/4, ~1200/image) — good enough for a trigger, recorded in the trace.
+
+IMAGE_TOKEN_ESTIMATE = 1200
+
+
+def _estimate_tokens(messages: list[dict]) -> int:
+    total = 0
+    for m in messages:
+        content = m.get("content", "")
+        if isinstance(content, str):
+            total += len(content) // 4
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                ptype = part.get("type", "")
+                if ptype in ("image_url", "image_path", "image"):
+                    total += IMAGE_TOKEN_ESTIMATE
+                elif ptype == "text":
+                    total += len(part.get("text", "")) // 4
+    return total
+
+
+def _looks_like_command(line: str) -> bool:
+    """True for a command-shaped line whose verb we don't know: a lowercase
+    verb word followed by a number, a direction, or a quoted argument
+    (``scroll down 3``). Short prose answers (``yes please``) don't match."""
+    parts = line.strip().split()
+    if len(parts) < 2 or len(parts) > 5:
+        return False
+    head = parts[0].strip("\"'").lower()
+    if not head.isalpha() or head != parts[0].strip("\"'"):
+        return False
+    second = parts[1].strip("\"'")
+    return second[0].isdigit() or second.lower() in ("down", "up", "left", "right") or parts[1][:1] in "\"'"
+
+
+def _compact(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
+    """System + task (text only) + marker + last ``keep_turns`` turns."""
+    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(assistant_idx) <= keep_turns:
+        return messages, 0
+    first_kept = assistant_idx[-keep_turns]
+    task_msg = dict(messages[1]) if len(messages) > 1 else {"role": "user", "content": ""}
+    if isinstance(task_msg.get("content"), list):
+        task_msg["content"] = [
+            p for p in task_msg["content"]
+            if not (isinstance(p, dict) and p.get("type") in ("image_url", "image_path", "image"))
+        ]
+    removed = first_kept - 2
+    marker = {
+        "role": "user",
+        "content": f"[context compacted: {removed} earlier messages removed to continue the task]",
+    }
+    return [messages[0], task_msg, marker, *messages[first_kept:]], removed
+
+
 def run(
     task: str,
     chat: Callable[[list[dict]], str],
@@ -102,6 +165,8 @@ def run(
     allowed_verbs: tuple[str, ...] | None = None,
     max_wall_time_s: float | None = 600.0,
     no_progress_limit: int = 3,
+    compact_threshold_tokens: int = 40_000,
+    compact_keep_turns: int = 6,
     answer_allowed: bool = False,
     prose_budget: int = 2,
     done_check: Callable[[str, list[Turn]], bool] | None = None,
@@ -264,6 +329,16 @@ def run(
                 result.summary = f"wall-clock budget {max_wall_time_s:.0f}s exhausted"
                 record({"kind": "stopped", "reason": "wall_time", "turn": n, "detail": result.summary})
                 return result
+            if compact_threshold_tokens:
+                est = _estimate_tokens(messages)
+                if est > compact_threshold_tokens:
+                    messages, removed = _compact(messages, compact_keep_turns)
+                    if removed:
+                        record({
+                            "kind": "compact", "turn": n,
+                            "est_tokens_before": est, "removed_messages": removed,
+                            "kept_turns": compact_keep_turns,
+                        })
             t0 = time.time()
             reply = chat(messages)
             record({"t": t0, "turn": n, "kind": "reply", "text": reply})
@@ -282,7 +357,12 @@ def run(
                 # answer only for caller-declared answer-allowed runs (voice
                 # Q&A, evalharness answer-only); on action tasks it spends
                 # the prose budget, then stops visibly (assumed MD-34/35).
-                if any(c.verb in VERBS for c in commands):
+                if any(c.verb in VERBS for c in commands) or any(
+                    c.error_kind == "unknown-verb" and _looks_like_command(c.line) for c in commands
+                ):
+                    # (2026-12-26) an unknown-verb COMMAND attempt (e.g.
+                    # ``scroll down 3`` before scroll existed) is an error to
+                    # feed back, never a spoken answer that ends the task.
                     for cmd in commands:
                         obs = execute(cmd)  # executors refuse errored cmds untouched
                         turn.observations.append(obs)
@@ -291,7 +371,8 @@ def run(
                             pending_error, pending_error_verb = obs, cmd.verb
                     feedback = (
                         "ERROR: rejected command(s) were not executed and are never "
-                        "spoken as an answer. Reply with corrected command lines only."
+                        "spoken as an answer. Reply with corrected command lines only. "
+                        f"Available verbs: {', '.join(VERBS)}."
                     )
                     turn.observations.append(feedback)
                     record({"turn": n, "kind": "observation", "text": feedback})

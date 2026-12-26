@@ -264,6 +264,23 @@ class OSWorldExecutor:
                 else:
                     return f"{cmd.line!r} -> ERROR: press needs a key (not executed)"
                 return f"pressed {cmd.args['text']}{suffix_for(cmd, posted=True)}"
+            if cmd.verb == "scroll":
+                launch = getattr(self.controller, "execute_python_command", None)
+                if launch is None:
+                    return (
+                        f"{cmd.line!r} -> ERROR: scroll is not available through this "
+                        "controller (no execute_python_command) (not executed)"
+                    )
+                # pyautogui: scroll positive = up; hscroll positive = right.
+                ticks = cmd.args["ticks"]
+                code = {
+                    "down": f"import pyautogui; pyautogui.scroll({-ticks})",
+                    "up": f"import pyautogui; pyautogui.scroll({ticks})",
+                    "right": f"import pyautogui; pyautogui.hscroll({ticks})",
+                    "left": f"import pyautogui; pyautogui.hscroll({-ticks})",
+                }[cmd.args["direction"]]
+                launch(code)
+                return f"scrolled {cmd.args['direction']} {ticks}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "wait":
                 self.controller.execute_action(
                     {"action_type": "WAIT", "duration": cmd.args["seconds"]}

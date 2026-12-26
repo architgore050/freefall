@@ -3,6 +3,7 @@
 The model answers with plain command lines, one per line, Holo4 hai-style:
 
     open calculator
+    scroll down 3
     type "2+2"
     press return
     wait 5
@@ -30,13 +31,19 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
-VERBS = ("click", "type", "press", "open", "wait", "say", "done")
+VERBS = ("click", "scroll", "type", "press", "open", "wait", "say", "done")
 
 # HI-01 bounds (assumed MD-1, Audit B sensible default; logged in SETUP_LOG):
 # bare ``wait`` defaults to 5 s, one call may wait at most 30 s. Over-long
 # waits are a parser error, never silently clamped or executed unbounded.
 WAIT_DEFAULT_S = 5
 WAIT_MAX_S = 30
+
+# Scroll (HI-02): bare ``scroll down`` defaults to 3 ticks, one call at most
+# 50. Value-per-tick lives in live.py (one constant to calibrate live).
+SCROLL_DEFAULT_TICKS = 3
+SCROLL_MAX_TICKS = 50
+SCROLL_DIRECTIONS = ("down", "up", "left", "right")
 
 GRID_MAX = 1000
 
@@ -159,6 +166,28 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
         if seconds.is_integer():
             seconds = int(seconds)
         return Command(verb=verb, line=line, args={"seconds": seconds})
+    if verb == "scroll":
+        parts = _rest(line, verb).split()
+        if not parts or parts[0].lower() not in SCROLL_DIRECTIONS:
+            return Command(
+                verb=verb, line=line,
+                error="scroll needs: scroll down|up|left|right [TICKS]", error_kind="bad-args",
+            )
+        direction = parts[0].lower()
+        ticks = SCROLL_DEFAULT_TICKS
+        if len(parts) > 2:
+            return Command(verb=verb, line=line, error="scroll needs: scroll DIRECTION [TICKS]", error_kind="bad-args")
+        if len(parts) == 2:
+            try:
+                ticks = int(parts[1])
+            except ValueError:
+                return Command(verb=verb, line=line, error="scroll ticks must be an integer", error_kind="bad-args")
+            if not 1 <= ticks <= SCROLL_MAX_TICKS:
+                return Command(
+                    verb=verb, line=line,
+                    error=f"scroll ticks must be 1-{SCROLL_MAX_TICKS} (got {parts[1]})", error_kind="out-of-range",
+                )
+        return Command(verb=verb, line=line, args={"direction": direction, "ticks": ticks})
     arg = _rest(line, verb)
     if not arg:
         return Command(verb=verb, line=line, error=f"{verb} needs an argument", error_kind="bad-args")

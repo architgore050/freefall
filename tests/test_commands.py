@@ -87,6 +87,31 @@ def test_fenced_block_unwrapped():
     assert [c.verb for c in cmds] == ["open", "type"]
 
 
+def test_scroll_default_ticks():
+    (cmd,) = parse("scroll down")
+    assert cmd.ok and cmd.args == {"direction": "down", "ticks": 3}
+
+
+def test_scroll_explicit_ticks():
+    (cmd,) = parse("scroll up 10")
+    assert cmd.ok and cmd.args == {"direction": "up", "ticks": 10}
+    (cmd,) = parse("scroll left")
+    assert cmd.ok and cmd.args == {"direction": "left", "ticks": 3}
+
+
+def test_scroll_bad_direction_and_bounds():
+    (cmd,) = parse("scroll sideways 3")
+    assert cmd.error and "scroll down|up|left|right" in cmd.error
+    (cmd,) = parse("scroll down 99")
+    assert cmd.error and "out-of-range" in (cmd.error_kind or "")
+    (cmd,) = parse("scroll down lots")
+    assert cmd.error and "must be an integer" in cmd.error
+    (cmd,) = parse("scroll down 0")
+    assert cmd.error
+    (cmd,) = parse("scroll")
+    assert cmd.error
+
+
 # HI-17 CPU slice: live-grammar accounting mirrors the shipped parser.
 from freefall.grounding import live_grammar_hit, parse_live_click, rescore_records
 

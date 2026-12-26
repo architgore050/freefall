@@ -186,6 +186,10 @@ class Desktop:
     def type_text(self, text: str) -> None:
         self._run(self._type_text(text))
 
+    def scroll(self, axis: int, delta: float) -> None:
+        """NotifyPointerAxis: axis 0 = vertical, 1 = horizontal (HI-02)."""
+        self._run(self._scroll(axis, delta))
+
     async def _motion(self, x: float, y: float) -> None:
         await self._rd.call_notify_pointer_motion_absolute(
             self._session, {}, self._stream, float(x - self._origin[0]), float(y - self._origin[1])
@@ -203,6 +207,9 @@ class Desktop:
     async def _type_text(self, text: str) -> None:
         for ch in text:
             await self._keys(char_events(ch))
+
+    async def _scroll(self, axis: int, delta: float) -> None:
+        await self._rd.call_notify_pointer_axis(self._session, {}, axis, float(delta))
 
     # -- session -----------------------------------------------------------
 

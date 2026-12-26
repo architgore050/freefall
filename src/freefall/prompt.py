@@ -9,6 +9,7 @@ you send, then it is your turn again.
 
 Commands:
   click X Y      click at X Y on a 0-1000 grid of the screenshot (0 0 top-left)
+  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50)
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
@@ -18,6 +19,7 @@ Commands:
 
 Rules:
 - Work step by step. Send a few commands, read the results, adjust.
+- Never ask the user to scroll, click or type for you — use the commands above.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.
 - Never claim something happened that no command did. `done` is only for a \
@@ -39,6 +41,7 @@ send, then it is your turn again.
 
 Commands:
   click X Y      click at X Y on a 0-1000 grid of the screenshot (0 0 top-left)
+  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50)
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
@@ -48,6 +51,7 @@ Commands:
 
 Rules:
 - Work step by step. Send one or a few commands, read the results, adjust.
+- Never ask the user to scroll, click or type for you — use the commands above.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.

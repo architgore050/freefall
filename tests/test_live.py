@@ -17,6 +17,9 @@ class FakeDesktop:
     def key(self, chord):
         self.calls.append(("key", chord))
 
+    def scroll(self, axis, delta):
+        self.calls.append(("scroll", axis, delta))
+
 
 def test_click_converts_the_grid_to_true_screen_pixels():
     desk = FakeDesktop()
@@ -38,6 +41,23 @@ def test_type_and_press_pass_through():
     executor.run(Command(verb="type", line='type "2+2"', args={"text": "2+2"}))
     executor.run(Command(verb="press", line="press return", args={"text": "return"}))
     assert desk.calls == [("type", "2+2"), ("key", "return")]
+
+
+def test_scroll_down_posts_positive_vertical_axis():
+    desk = FakeDesktop()
+    obs = live.Live(desk, (2560, 1600)).run(
+        Command(verb="scroll", line="scroll down 3", args={"direction": "down", "ticks": 3})
+    )
+    assert desk.calls == [("scroll", 0, 3.0)]
+    assert "scrolled down 3" in obs and "[posted]" in obs
+
+
+def test_scroll_up_and_right_signs():
+    desk = FakeDesktop()
+    ex = live.Live(desk, (2560, 1600))
+    ex.run(Command(verb="scroll", line="scroll up 2", args={"direction": "up", "ticks": 2}))
+    ex.run(Command(verb="scroll", line="scroll right 1", args={"direction": "right", "ticks": 1}))
+    assert desk.calls == [("scroll", 0, -2.0), ("scroll", 1, 1.0)]
 
 
 def test_wait_sleeps_the_requested_seconds_and_touches_nothing(monkeypatch):

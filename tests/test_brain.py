@@ -396,6 +396,66 @@ def test_dryrun_executor_records_and_never_executes(tmp_path: Path):
     assert '"verb": "click"' in line
 
 
+def test_unknown_command_attempt_is_not_spoken_as_answer(tmp_path: Path):
+    # ``frobnicate down 3`` is command-shaped with an unknown verb: it must
+    # get error feedback listing the verbs, never end the task as an answer
+    # (the 2026-12-26 ``scroll down 3`` incident, answer_allowed=True voice).
+    messages_seen = []
+
+    def chat(messages):
+        messages_seen.append([dict(m) for m in messages])
+        return "frobnicate down 3" if len(messages_seen) == 1 else 'done "recovered"'
+
+    result = brain.run(
+        "scroll the page", chat, DryRun(tmp_path / "t.jsonl").run,
+        max_turns=5, answer_allowed=True,
+    )
+    assert result.stopped != "answer"
+    assert "Available verbs" in messages_seen[1][-1]["content"]
+    assert "frobnicate" in messages_seen[1][-1]["content"] or "ERROR" in messages_seen[1][-1]["content"]
+
+
+def test_compaction_bounds_history_and_is_traced(tmp_path: Path):
+    sizes = []
+
+    def chat(messages):
+        sizes.append(len(messages))
+        if len(sizes) <= 8:
+            return "press return" if len(sizes) % 2 else "press tab"
+        return 'done "finished"'
+
+    _, execute = recorder()
+    result = brain.run(
+        "long task", chat, execute, max_turns=20,
+        trace_path=tmp_path / "t.jsonl",
+        compact_threshold_tokens=60, compact_keep_turns=2,
+    )
+    assert result.done or result.summary
+    # History is bounded by compaction (system+task+marker+2 kept turns = 7)
+    # instead of growing to 2 + 2*9 messages uncompacted.
+    assert sizes[-1] <= 7 and max(sizes) <= 7
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "compact"' in trace
+
+
+def test_compaction_disabled_at_zero(tmp_path: Path):
+    sizes = []
+
+    def chat(messages):
+        sizes.append(len(messages))
+        if len(sizes) <= 4:
+            return "press return" if len(sizes) % 2 else "press tab"
+        return 'done "finished"'
+
+    _, execute = recorder()
+    brain.run(
+        "long task", chat, execute, max_turns=10,
+        trace_path=tmp_path / "t.jsonl", compact_threshold_tokens=0,
+    )
+    assert sizes == sorted(sizes)  # never shrinks with compaction off
+    assert '"kind": "compact"' not in (tmp_path / "t.jsonl").read_text()
+
+
 def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Path):
     seen = []
 
