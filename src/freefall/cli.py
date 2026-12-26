@@ -60,7 +60,7 @@ class _Session:
 
         calls = {"n": 0}
 
-        def chat(messages: list[dict]):
+        def chat(messages: list[dict], on_usage=None):
             calls["n"] += 1
             return provider.chat(
                 self.base_url,
@@ -72,6 +72,7 @@ class _Session:
                 turn=calls["n"],
                 thinking=args.thinking,
                 tools=tool_schemas() if getattr(args, "tools", False) else None,
+                on_usage=on_usage,
             )
 
         self.chat = chat
@@ -155,6 +156,7 @@ def _run(args: argparse.Namespace) -> int:
             live=args.live,
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
+            context_tokens=args.context_tokens,
             tools_mode=getattr(args, "tools", False),
             # MD-35 (assumed): `run` is action-required by default; a Q&A
             # caller (describe-screen) declares --answer-allowed.
@@ -217,6 +219,7 @@ def _voice(args: argparse.Namespace) -> int:
             trace_path=session.trace,
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
+            context_tokens=args.context_tokens,
             tools_mode=getattr(args, "tools", False),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
@@ -243,7 +246,7 @@ def _evalharness(args: argparse.Namespace) -> int:
         calls = {"n": 0}
         tool_state: dict = {"allowed": None}
 
-        def chat(messages: list[dict]):
+        def chat(messages: list[dict], on_usage=None):
             calls["n"] += 1
             return provider.chat(
                 base_url,
@@ -255,6 +258,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 turn=calls["n"],
                 thinking=args.thinking,
                 tools=tool_schemas(tool_state["allowed"]) if getattr(args, "tools", False) else None,
+                on_usage=on_usage,
             )
 
         model_log.session_start(
@@ -319,7 +323,8 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     # task, whichever ends first, plus brain.run's no-progress breaker.
     p.add_argument("--max-turns", type=int, default=500, help="turn budget per task (default 500)")
     p.add_argument("--max-wall-time", type=float, default=3600.0, help="wall-clock cap per task in seconds, 0 disables (default 3600)")
-    p.add_argument("--compact-threshold-tokens", type=int, default=40000, help="compact history when estimated tokens exceed this, 0 disables (default 40000)")
+    p.add_argument("--compact-threshold-tokens", type=int, default=40000, help="compact history when the server-reported prompt_tokens reach this (estimated tokens only as fallback when no usage is reported), 0 disables (default 40000)")
+    p.add_argument("--context-tokens", type=int, default=57344, help="hard server context budget in tokens; compaction fires before last prompt_tokens + next-turn margin would exceed it, 0 disables compaction (default 57344 = profile A verified 56K)")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")

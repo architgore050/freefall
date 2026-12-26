@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import time
 from dataclasses import dataclass, field
@@ -57,7 +58,7 @@ class BrainResult:
     summary: str | None
     turns: list[Turn]
     # "done" | "done_unverified" | "answer" | "budget" | "wall_time" |
-    # "no_progress" | "prose_budget" | "error" ("error" only in the HI-20
+    # "no_progress" | "prose_budget" | "context" | "error" ("error" only in the HI-20
     # terminal trace entry when an exception propagates out of run()).
     stopped: str
     verified: bool = False  # a caller-supplied done_check passed
@@ -92,10 +93,32 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 # is deliberately cheap: NO summarization model call — drop the middle turns
 # (and their frames), keep system + task + the last few turns verbatim. The
 # one cost is a re-prefill of the kept suffix (prefix changes), amortized
-# over the turns the compaction buys back. Token counts are estimates
-# (chars/4, ~1200/image) — good enough for a trigger, recorded in the trace.
+# over the turns the compaction buys back.
+#
+# Trigger (redesigned 2026-12-26 after run 20261226T161420 died at turn ~26
+# with "request (58003 tokens) exceeds the available context size (57344)"):
+# the old trigger compared an ESTIMATE (chars/4 + 1200/image) against 40000
+# and never fired, because real mmproj image tokens run ~2x the estimate.
+# Estimates are not acceptable for a hard limit. Borrowed from OpenCode
+# (https://opencode.ai/docs/compaction and sst/opencode session/overflow.ts:
+# trigger on the last assistant turn's ACTUAL server-reported usage vs
+# usable = limit - reserved buffer, prune old tool outputs first, then
+# summarise keeping a recent tail, one-shot overflow recovery): we trigger
+# on the latest server-reported prompt_tokens plus a margin for the next
+# turn, tiered drop-old-images then drop-middle-turns, and stop honestly
+# (stopped="context") instead of dying on an HTTP 400 when even the
+# minimal history cannot fit. The estimate remains only as a fallback for
+# chat functions that report no usage (tests, mocks) and as the scaling
+# ruler for predicting post-compaction size. No summary model call: unlike
+# OpenCode's coding sessions, this task's state is the screen + task text,
+# the recent frames are kept verbatim, and a summary call on a 56K local
+# model would itself risk overflow and cost a full prefill.
 
 IMAGE_TOKEN_ESTIMATE = 1200
+# Floor for the next-turn margin when no actual per-turn delta is known
+# yet: one framed turn (image + result text + reply) observed ~2-3K tokens.
+COMPACT_MARGIN_FLOOR = 4000
+_IMAGE_PART_TYPES = ("image_url", "image_path", "image")
 
 
 def _estimate_tokens(messages: list[dict]) -> int:
@@ -150,6 +173,50 @@ def _compact(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
     return [messages[0], task_msg, marker, *messages[first_kept:]], removed
 
 
+def _strip_old_images(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
+    """Tier 1 (OpenCode-style pruning): drop image parts from every message
+    except the protected suffix (system + the last ``keep_turns`` assistant
+    turns); text is kept, an emptied content becomes a placeholder part.
+    Returns (new_messages, dropped_image_count) without mutating the input."""
+    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(assistant_idx) > keep_turns and keep_turns > 0:
+        protected_from = assistant_idx[-keep_turns]
+    elif assistant_idx:
+        protected_from = assistant_idx[-1]  # keep only the newest turn's frame
+    else:
+        protected_from = len(messages)  # nothing to protect yet: strip all but system
+    dropped = 0
+    out: list[dict] = []
+    for i, m in enumerate(messages):
+        content = m.get("content")
+        if i == 0 or i >= protected_from or not isinstance(content, list):
+            out.append(m)
+            continue
+        kept = [
+            p for p in content
+            if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)
+        ]
+        dropped += len(content) - len(kept)
+        if not dropped and len(kept) == len(content):
+            out.append(m)
+            continue
+        if not kept:
+            kept = [{"type": "text", "text": "[earlier screen frame removed to save context]"}]
+        out.append({**m, "content": kept})
+    return out, dropped
+
+
+def _prompt_tokens_of(usage) -> int | None:
+    """Actual prompt tokens from a server usage dict, or None."""
+    if not isinstance(usage, dict):
+        return None
+    for key in ("prompt_tokens", "input_tokens"):
+        val = usage.get(key)
+        if isinstance(val, (int, float)) and val > 0:
+            return int(val)
+    return None
+
+
 def run(
     task: str,
     chat: Callable[[list[dict]], str],
@@ -167,6 +234,7 @@ def run(
     no_progress_limit: int = 3,
     compact_threshold_tokens: int = 40_000,
     compact_keep_turns: int = 6,
+    context_tokens: int = 57_344,
     tools_mode: bool = False,
     answer_allowed: bool = False,
     prose_budget: int = 2,
@@ -202,6 +270,22 @@ def run(
     Audit A): waiting during a legit load produces unchanged frames by
     design, and repeated ``wait`` lines must not trip the breaker.
 
+    Context compaction: when the chat function reports actual usage (it
+    accepts an ``on_usage`` callback - ``provider.chat`` does - or returns
+    a dict carrying ``usage``), compaction fires BEFORE the next request
+    can overflow: when the last actual prompt_tokens plus a margin (the
+    last observed per-turn delta, floored at ``COMPACT_MARGIN_FLOOR``)
+    would exceed ``context_tokens`` (the hard server budget, default
+    57344 = profile A's verified 56K), or reaches
+    ``compact_threshold_tokens`` actual tokens - whichever is sooner.
+    Tier 1 drops old frames (text kept), tier 2 drops middle turns keeping
+    system + task text + the last ``compact_keep_turns`` turns; every
+    compaction is traced with prompt_tokens before/after. If even the
+    minimal history cannot fit, the run stops ``stopped="context"``
+    instead of sending a request the server will reject. With no usage
+    reported, the historical estimated-token trigger applies.
+    ``compact_threshold_tokens=0`` or ``context_tokens=0`` disables it.
+
     Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
     a ``done`` claim is verified only when the caller-supplied ``done_check``
     (summary, turns) passes - otherwise it stops ``done_unverified`` with
@@ -228,6 +312,10 @@ def run(
         raise ValueError(f"no_progress_limit must be >= 0, got {no_progress_limit}")
     if prose_budget < 0:
         raise ValueError(f"prose_budget must be >= 0, got {prose_budget}")
+    if compact_threshold_tokens < 0:
+        raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
+    if context_tokens < 0:
+        raise ValueError(f"context_tokens must be >= 0, got {context_tokens}")
     # HI-16 None-sentinel resolution: None + capture => default-on; an
     # explicit False stays legal as the ablation (never fail loudly on it).
     want_initial = (capture is not None) if initial_frame is None else initial_frame
@@ -265,6 +353,26 @@ def run(
     pending_error_verb: str | None = None
     refused_done_for: str | None = None  # pending_error text the one done refusal was spent on
     actions_ok = 0  # successful executed actions (say/done excluded)
+    # Actual server-reported prompt tokens (compaction trigger): the latest
+    # value, the previous one (for the observed per-turn delta = margin), and
+    # whether the chat callable can receive them via an on_usage callback.
+    usage_state: dict = {"last_prompt": None, "prev_prompt": None, "turn_prompt": None}
+
+    def _note_usage(usage) -> None:
+        pts = _prompt_tokens_of(usage)
+        if pts is None:
+            return
+        usage_state["prev_prompt"] = usage_state["last_prompt"]
+        usage_state["last_prompt"] = pts
+        usage_state["turn_prompt"] = pts
+
+    try:
+        _chat_params = inspect.signature(chat).parameters
+        chat_accepts_usage = "on_usage" in _chat_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _chat_params.values()
+        )
+    except (TypeError, ValueError):
+        chat_accepts_usage = False
 
     def spend_prose_turn(turn_n: int) -> bool:
         """Count one non-action turn; True when the prose budget is spent."""
@@ -303,6 +411,9 @@ def run(
                 "capture": capture is not None,
                 "initial_frame": want_initial,
                 "per_action_frames": want_per_action,
+                "context_tokens": context_tokens,
+                "compact_threshold_tokens": compact_threshold_tokens,
+                "compact_keep_turns": compact_keep_turns,
                 "allowed_verbs": list(allowed_verbs) if allowed_verbs is not None else None,
             }
         )
@@ -328,18 +439,121 @@ def run(
                 result.summary = f"wall-clock budget {max_wall_time_s:.0f}s exhausted"
                 record({"kind": "stopped", "reason": "wall_time", "turn": n, "detail": result.summary})
                 return result
-            if compact_threshold_tokens:
+            # --- compaction check: BEFORE this request can overflow --------
+            if compact_threshold_tokens and context_tokens:
+                last_prompt = usage_state["last_prompt"]
+                _prev = usage_state["prev_prompt"]
+                _delta = (last_prompt - _prev) if last_prompt is not None and _prev is not None else 0
+                margin = max(COMPACT_MARGIN_FLOOR, _delta if _delta > 0 else 0)
                 est = _estimate_tokens(messages)
-                if est > compact_threshold_tokens:
-                    messages, removed = _compact(messages, compact_keep_turns)
-                    if removed:
+                need = False
+                trigger = "estimated"
+                if last_prompt is not None:
+                    if last_prompt + margin > context_tokens or last_prompt >= compact_threshold_tokens:
+                        need, trigger = True, "actual"
+                elif est > compact_threshold_tokens:
+                    need = True
+                if est > context_tokens:
+                    need, trigger = True, "actual" if last_prompt is not None else "estimated"
+                if need:
+                    est_before, prompt_before = est, last_prompt
+
+                    def _predicted(est_after: int) -> int:
+                        if prompt_before is not None and est_before > 0:
+                            return prompt_before * est_after // est_before
+                        return est_after
+
+                    cand, dropped = _strip_old_images(messages, compact_keep_turns)
+                    est_after = _estimate_tokens(cand)
+                    tier_parts: list[str] = []
+                    removed = 0
+                    kept = compact_keep_turns
+                    if dropped and _predicted(est_after) + margin <= context_tokens:
+                        messages, tier_parts = cand, ["drop_images"]
+                    else:
+                        if dropped:
+                            messages, tier_parts = cand, ["drop_images"]
+                        removed = 0
+                        while True:
+                            cand2, removed_try = _compact(messages, kept)
+                            est_after = _estimate_tokens(cand2)
+                            removed = removed_try
+                            if removed_try == 0 or kept <= 1 or _predicted(est_after) + margin <= context_tokens:
+                                break
+                            kept = max(1, kept // 2)
+                        if removed:
+                            messages = cand2
+                            tier_parts.append("drop_middle")
+                    still_too_big = (
+                        _predicted(est_after) + margin > context_tokens
+                        if prompt_before is not None
+                        else est_after > context_tokens
+                    )
+                    if tier_parts or dropped or removed:
                         record({
                             "kind": "compact", "turn": n,
-                            "est_tokens_before": est, "removed_messages": removed,
-                            "kept_turns": compact_keep_turns,
+                            "tier": "+".join(tier_parts) or "none",
+                            "trigger": trigger,
+                            "prompt_tokens_before": prompt_before,
+                            "prompt_tokens_after_est": _predicted(est_after),
+                            "est_tokens_before": est_before,
+                            "est_tokens_after": est_after,
+                            "removed_messages": removed,
+                            "dropped_images": dropped,
+                            "kept_turns": kept,
                         })
+                    # The last actual reading describes the pre-compaction
+                    # history; it is stale until the next reply reports anew.
+                    usage_state["last_prompt"] = usage_state["prev_prompt"] = None
+                    if still_too_big:
+                        result.stopped = "context"
+                        result.summary = (
+                            f"context budget {context_tokens} exhausted: even compacted "
+                            f"history (~{est_after} est. tokens) plus the next turn "
+                            f"(margin {margin}) exceeds it; stopped before sending a "
+                            "request the server would reject"
+                        )
+                        record({"kind": "stopped", "reason": "context", "turn": n, "detail": result.summary})
+                        return result
             t0 = time.time()
-            raw_reply = chat(messages)
+            usage_state["turn_prompt"] = None
+
+            def _invoke_chat():
+                if chat_accepts_usage:
+                    return chat(messages, on_usage=_note_usage)
+                return chat(messages)
+
+            try:
+                raw_reply = _invoke_chat()
+            except Exception as exc:
+                # One-shot overflow recovery (OpenCode-style): the server
+                # rejected this request as too long, so its actual size ran
+                # past our margin. Compact harder and retry exactly once;
+                # a second rejection propagates honestly.
+                _msg = str(exc).lower()
+                if not (
+                    compact_threshold_tokens and context_tokens
+                    and "exceed" in _msg and "context" in _msg
+                ):
+                    raise
+                _cand, _removed = _compact(messages, max(1, compact_keep_turns // 2))
+                if not _removed:
+                    raise
+                record({
+                    "kind": "compact", "turn": n, "tier": "overflow_recovery",
+                    "trigger": "actual",
+                    "prompt_tokens_before": usage_state["last_prompt"],
+                    "est_tokens_before": _estimate_tokens(messages),
+                    "est_tokens_after": _estimate_tokens(_cand),
+                    "removed_messages": _removed,
+                    "dropped_images": 0,
+                    "kept_turns": max(1, compact_keep_turns // 2),
+                })
+                messages = _cand
+                usage_state["last_prompt"] = usage_state["prev_prompt"] = None
+                raw_reply = _invoke_chat()
+            if isinstance(raw_reply, dict):
+                _note_usage(raw_reply.get("usage"))
             tool_mode = isinstance(raw_reply, dict)
             raw_tool_calls: list[dict] = []
             if tool_mode:
@@ -347,7 +561,10 @@ def run(
                 raw_tool_calls = raw_reply.get("tool_calls") or []
             else:
                 reply = raw_reply
-            record({"t": t0, "turn": n, "kind": "reply", "text": reply})
+            record({
+                "t": t0, "turn": n, "kind": "reply", "text": reply,
+                **({"prompt_tokens": usage_state["turn_prompt"]} if usage_state.get("turn_prompt") is not None else {}),
+            })
             if tool_mode:
                 record({"turn": n, "kind": "tool_calls", "tool_calls": raw_tool_calls})
 

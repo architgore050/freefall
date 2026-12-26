@@ -50,6 +50,28 @@ def test_retryable_timeout_is_retried_once_then_succeeds(monkeypatch):
     assert logged[0] == {"error": "timed out"}  # failed attempt is logged too
 
 
+def test_on_usage_receives_server_usage_without_changing_return(monkeypatch):
+    usage = {"prompt_tokens": 58003, "completion_tokens": 3}
+    monkeypatch.setattr(
+        provider, "_post",
+        lambda url, body, timeout_s: {"choices": [{"message": {"content": "ok"}}], "usage": usage},
+    )
+    seen = []
+    text = provider.chat(
+        "http://x/v1", "m", [{"role": "user", "content": "hi"}],
+        max_tokens=10, timeout_s=5, on_usage=seen.append,
+    )
+    assert text == "ok"  # existing str-return callers unchanged
+    assert seen == [usage]
+    # Tools mode surfaces usage on the dict too.
+    tools_seen = []
+    out = provider.chat(
+        "http://x/v1", "m", [], max_tokens=10, timeout_s=5,
+        tools=[{"type": "function", "function": {"name": "f"}}], on_usage=tools_seen.append,
+    )
+    assert out["usage"] == usage and tools_seen == [usage]
+
+
 def test_non_retryable_error_is_not_retried(monkeypatch):
     calls = []
 

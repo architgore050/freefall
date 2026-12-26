@@ -105,6 +105,7 @@ def chat(
     retry_delay_s: float = 2.0,
     thinking: str = "off",
     tools: list[dict] | None = None,
+    on_usage=None,
 ) -> str | dict:
     """Send the conversation and return the assistant text.
 
@@ -117,6 +118,12 @@ def chat(
     errors, unexpected shapes) raise immediately. ``thinking`` (default
     "off", see THINKING_MODES) is sent explicitly on every call and appears
     verbatim in the model-io log.
+
+    ``on_usage``, when given, is called once per successful call with the
+    server-reported ``usage`` dict (``prompt_tokens`` etc.) - the caller's
+    channel to actual context consumption, without changing the str/dict
+    return shapes existing callers rely on. In tools mode the returned
+    dict also carries ``usage``.
     """
     if retries < 0:
         raise ValueError(f"retries must be >= 0, got {retries}")
@@ -147,6 +154,8 @@ def chat(
             raise
     if model_log is not None:
         model_log.write(turn, payload, _response(raw))
+    if on_usage is not None:
+        on_usage(raw.get("usage"))
     try:
         message = raw["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
@@ -155,5 +164,6 @@ def chat(
         return {
             "content": message.get("content") or "",
             "tool_calls": message.get("tool_calls") or [],
+            "usage": raw.get("usage"),
         }
     return message.get("content") or ""

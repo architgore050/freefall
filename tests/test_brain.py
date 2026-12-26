@@ -498,6 +498,79 @@ def test_compaction_disabled_at_zero(tmp_path: Path):
     assert '"kind": "compact"' not in (tmp_path / "t.jsonl").read_text()
 
 
+def _usage_chat(calls: list[dict], replies: list[str]):
+    """Fake server whose TRUE prompt cost is 2400/image + 100/message -
+    the ~2x-undercounted shape that killed run 20261226T161420, where the
+    chars/4 + 1200/image estimate never reached the old 40000 trigger."""
+    def chat(messages, on_usage=None):
+        images = sum(
+            1 for m in messages if isinstance(m.get("content"), list)
+            for p in m["content"] if isinstance(p, dict) and p.get("type") == "image_url"
+        )
+        prompt = 1000 + 2400 * images + 100 * len(messages)
+        calls.append({"prompt": prompt, "images": images, "n_messages": len(messages)})
+        if on_usage is not None:
+            on_usage({"prompt_tokens": prompt, "completion_tokens": 10})
+        return replies[min(len(calls) - 1, len(replies) - 1)]
+    return chat
+
+
+def test_compaction_on_actual_usage_fires_before_overflow_and_drops_images_first(tmp_path: Path):
+    frames = [
+        write_png(tmp_path / f"f{i}.png", color=(i * 37 % 256, 60, 60), pokes=((10, 10),) if i % 2 else ((200, 200),))
+        for i in range(30)
+    ]
+    frames_iter = iter(frames)
+    calls: list[dict] = []
+    replies = ["press return" if i % 2 else "press tab" for i in range(20)] + ['done "finished"']
+    _, execute = recorder()
+    result = brain.run(
+        "long framed task", _usage_chat(calls, replies), execute, max_turns=30,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
+        # Threshold far above the budget: only last_prompt + margin vs the
+        # hard context budget may trigger, exactly the overflow-prevention path.
+        compact_threshold_tokens=100_000, compact_keep_turns=6, context_tokens=20_000,
+    )
+    assert result.summary == "finished"
+    # No request ever exceeded the hard budget the server would enforce.
+    assert calls and max(c["prompt"] for c in calls) <= 20_000
+    trace = (tmp_path / "t.jsonl").read_text()
+    compacts = [ln for ln in trace.splitlines() if '"kind": "compact"' in ln]
+    assert compacts, "actual-usage compaction never fired"
+    first = compacts[0]
+    assert '"tier": "drop_images' in first  # tier 1 (OpenCode-style prune) first
+    assert '"prompt_tokens_before":' in first and '"prompt_tokens_before": null' not in first
+    assert '"dropped_images":' in first
+
+
+def test_compaction_on_actual_usage_disabled_at_zero(tmp_path: Path):
+    frames = [write_png(tmp_path / f"f{i}.png", color=(i * 53 % 256, 60, 60)) for i in range(12)]
+    frames_iter = iter(frames)
+    calls: list[dict] = []
+    replies = ["press return" if i % 2 else "press tab" for i in range(9)] + ['done "finished"']
+    _, execute = recorder()
+    brain.run(
+        "long framed task", _usage_chat(calls, replies), execute, max_turns=10,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
+        compact_threshold_tokens=0, context_tokens=20_000,
+    )
+    assert max(c["prompt"] for c in calls) > 20_000  # really would have overflowed
+    assert '"kind": "compact"' not in (tmp_path / "t.jsonl").read_text()
+
+
+def test_context_stop_when_even_minimal_history_cannot_fit(tmp_path: Path):
+    calls: list[dict] = []
+    _, execute = recorder()
+    result = brain.run(
+        "task", _usage_chat(calls, ['done "never sent"']), execute, max_turns=5,
+        trace_path=tmp_path / "t.jsonl",
+        compact_threshold_tokens=100, context_tokens=100,
+    )
+    assert result.stopped == "context"
+    assert calls == []  # stopped before sending a request the server would reject
+    assert '"reason": "context"' in (tmp_path / "t.jsonl").read_text()
+
+
 def _tool_call(call_id, name, arguments):
     import json as _json
 
