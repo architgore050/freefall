@@ -17,6 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from . import brain, desktop, evalharness, observe, provider, voice
+from .commands import tool_schemas
 from .portal import PortalError
 from .dryrun import DryRun
 from .live import Live
@@ -59,7 +60,7 @@ class _Session:
 
         calls = {"n": 0}
 
-        def chat(messages: list[dict]) -> str:
+        def chat(messages: list[dict]):
             calls["n"] += 1
             return provider.chat(
                 self.base_url,
@@ -70,6 +71,7 @@ class _Session:
                 model_log=self.model_log,
                 turn=calls["n"],
                 thinking=args.thinking,
+                tools=tool_schemas() if getattr(args, "tools", False) else None,
             )
 
         self.chat = chat
@@ -153,6 +155,7 @@ def _run(args: argparse.Namespace) -> int:
             live=args.live,
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
+            tools_mode=getattr(args, "tools", False),
             # MD-35 (assumed): `run` is action-required by default; a Q&A
             # caller (describe-screen) declares --answer-allowed.
             answer_allowed=args.answer_allowed,
@@ -214,6 +217,7 @@ def _voice(args: argparse.Namespace) -> int:
             trace_path=session.trace,
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
+            tools_mode=getattr(args, "tools", False),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -237,8 +241,9 @@ def _evalharness(args: argparse.Namespace) -> int:
         model_log = ModelLog(run_id=f"{stamp}-evalharness")
         frames_dir = Path("runs") / "frames" / f"{stamp}-evalharness"
         calls = {"n": 0}
+        tool_state: dict = {"allowed": None}
 
-        def chat(messages: list[dict]) -> str:
+        def chat(messages: list[dict]):
             calls["n"] += 1
             return provider.chat(
                 base_url,
@@ -249,6 +254,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 model_log=model_log,
                 turn=calls["n"],
                 thinking=args.thinking,
+                tools=tool_schemas(tool_state["allowed"]) if getattr(args, "tools", False) else None,
             )
 
         model_log.session_start(
@@ -281,6 +287,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             capture_factory=capture_factory,
             thinking=args.thinking,
+            tool_state=tool_state if getattr(args, "tools", False) else None,
         )
         print(f"model io: {model_log.path}")
     else:
@@ -319,6 +326,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--live", action="store_true", help="execute commands on the real desktop (default: dry run)")
     p.add_argument("--observe", action="store_true", help="capture the screen and send it with the task")
     p.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call (default off; on=xhigh)")
+    p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -344,6 +352,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     eval_cmd.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call and recorded per row (default off; on=xhigh)")
+    eval_cmd.add_argument("--tools", action="store_true", help="JSON tool calling instead of text grammar (--live only; mock unaffected)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
     eval_cmd.set_defaults(fn=_evalharness)

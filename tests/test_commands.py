@@ -112,6 +112,49 @@ def test_scroll_bad_direction_and_bounds():
     assert cmd.error
 
 
+def test_tool_schemas_cover_every_verb():
+    from freefall.commands import TOOL_SCHEMAS, VERBS
+
+    assert [s["function"]["name"] for s in TOOL_SCHEMAS] == list(VERBS)
+
+
+def test_tool_call_click_and_bounds():
+    from freefall.commands import command_from_tool_call
+
+    cmd = command_from_tool_call("click", {"x": 500, "y": 250})
+    assert cmd.ok and cmd.args == {"x": 500, "y": 250} and cmd.line == "click 500 250"
+    cmd = command_from_tool_call("click", {"x": 1500, "y": 0})
+    assert cmd.error and cmd.error_kind == "out-of-range"
+    cmd = command_from_tool_call("click", {"x": "a", "y": 0})
+    assert cmd.error and cmd.error_kind == "bad-args"
+
+
+def test_tool_call_scroll_wait_type():
+    from freefall.commands import command_from_tool_call
+
+    cmd = command_from_tool_call("scroll", {"direction": "down", "ticks": 3})
+    assert cmd.ok and cmd.args == {"direction": "down", "ticks": 3}
+    cmd = command_from_tool_call("scroll", {"direction": "down"})
+    assert cmd.ok and cmd.args["ticks"] == 3
+    cmd = command_from_tool_call("wait", {"seconds": 99})
+    assert cmd.error and cmd.error_kind == "out-of-range"
+    cmd = command_from_tool_call("type", {"text": "return"})
+    assert cmd.ok and cmd.warning == "looks-like-keyname"
+    cmd = command_from_tool_call("press", {"key": "ctrl+a"})
+    assert cmd.ok and cmd.args == {"text": "ctrl+a"}
+
+
+def test_tool_call_unknown_and_toolset():
+    from freefall.commands import command_from_tool_call
+
+    cmd = command_from_tool_call("frobnicate", {"x": 1})
+    assert cmd.error and cmd.error_kind == "unknown-verb"
+    cmd = command_from_tool_call("click", {"x": 1, "y": 2}, allowed=("open", "done"))
+    assert cmd.error and cmd.error_kind == "not-in-toolset"
+    cmd = command_from_tool_call("click", None)
+    assert cmd.error and cmd.error_kind == "bad-args"
+
+
 # HI-17 CPU slice: live-grammar accounting mirrors the shipped parser.
 from freefall.grounding import live_grammar_hit, parse_live_click, rescore_records
 

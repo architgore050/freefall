@@ -104,8 +104,13 @@ def chat(
     retries: int = 1,
     retry_delay_s: float = 2.0,
     thinking: str = "off",
-) -> str:
+    tools: list[dict] | None = None,
+) -> str | dict:
     """Send the conversation and return the assistant text.
+
+    With ``tools`` (OpenAI function schemas), returns
+    ``{"content": str, "tool_calls": [...]}`` instead of plain text;
+    the model-io log records the full payload and response either way.
 
     Timeout/connection failures are retried ``retries`` times (default 1)
     after ``retry_delay_s``; every attempt is logged. Other failures (HTTP
@@ -124,6 +129,9 @@ def chat(
         # request-level only: the served template reads enable_thinking
         "chat_template_kwargs": _thinking_kwargs(thinking),
     }
+    if tools:
+        payload["tools"] = tools
+        payload["tool_choice"] = "auto"
     body = json.dumps(payload).encode()
     raw = None
     for attempt in range(retries + 1):
@@ -140,7 +148,12 @@ def chat(
     if model_log is not None:
         model_log.write(turn, payload, _response(raw))
     try:
-        content = raw["choices"][0]["message"].get("content") or ""
+        message = raw["choices"][0]["message"]
     except (KeyError, IndexError, TypeError) as exc:
         raise ProviderError(f"unexpected response shape: {str(raw)[:300]}") from exc
-    return content
+    if tools:
+        return {
+            "content": message.get("content") or "",
+            "tool_calls": message.get("tool_calls") or [],
+        }
+    return message.get("content") or ""

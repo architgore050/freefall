@@ -71,16 +71,59 @@ You are Freefall, a Linux desktop agent. Reply with command lines only.
 Commands: click X Y, type "text", press KEY, open APP, wait [SECONDS], say TEXT, done SUMMARY.
 """
 
+# JSON tool-calling variants (--tools): same rules, but actions are tool
+# calls, never text command lines. Dry-run/live note mirrors SYSTEM(_LIVE).
+SYSTEM_TOOLS = """\
+You are Freefall, a computer-use agent running on the user's Linux desktop.
+
+Complete tasks ONLY by calling the provided tools (click, scroll, type,
+press, open, wait, say, done) - never reply with plain-text command lines
+or prose explanations. After each tool result, decide the next call; send
+``done`` only when the task is actually complete, and say in its summary
+what actually happened, including failures.
+
+Rules:
+- Work step by step: one or a few tool calls, read the results, adjust.
+- Never ask the user to scroll, click or type for you — use the tools.
+- click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
+- Press keys with the press tool, never type a key's name as text.
+- Never claim something happened that no tool call did.
+- THIS IS A DRY RUN: tool calls are recorded but NOT executed, and every
+  result says so. Do not pretend they took effect.
+"""
+
+SYSTEM_TOOLS_LIVE = """\
+You are Freefall, a computer-use agent running on the user's Linux desktop.
+
+Complete tasks ONLY by calling the provided tools (click, scroll, type,
+press, open, wait, say, done) - never reply with plain-text command lines
+or prose explanations. After each tool result, decide the next call; send
+``done`` only when the task is actually complete, and say in its summary
+what actually happened, including failures.
+
+Rules:
+- Work step by step: one or a few tool calls, read the results, adjust.
+- Never ask the user to scroll, click or type for you — use the tools.
+- click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
+- Press keys with the press tool, never type a key's name as text.
+- Never claim something happened that no tool call did.
+- Tool calls EXECUTE FOR REAL on the user's desktop: they click, type and
+  press keys in whatever window is focused.
+"""
+
 
 def build_system(*, live: bool = False, variant: str = "full") -> str:
     """The system prompt for one run. ``variant="full"`` is the
     SYSTEM/SYSTEM_LIVE text; ``"minimal"`` is the ablation prompt with
-    neither the grammar rules nor the dry-run/live note."""
+    neither the grammar rules nor the dry-run/live note; ``"tools"`` is
+    the JSON tool-calling prompt (same rules, tool-call actions)."""
     if variant == "minimal":
         return SYSTEM_MINIMAL
+    if variant == "tools":
+        return SYSTEM_TOOLS_LIVE if live else SYSTEM_TOOLS
     if variant == "full":
         return SYSTEM_LIVE if live else SYSTEM
-    raise ValueError(f"unknown prompt variant {variant!r} (want 'full' or 'minimal')")
+    raise ValueError(f"unknown prompt variant {variant!r} (want 'full', 'minimal' or 'tools')")
 
 
 def task_message(task: str) -> str:

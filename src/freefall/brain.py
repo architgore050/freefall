@@ -9,14 +9,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Protocol, runtime_checkable
 
-from .commands import VERBS, Command, parse
+from .commands import VERBS, Command, command_from_tool_call, parse
 from .framediff import (
     FRAME_UNCHANGED_THRESHOLD,
     FrameFingerprint,
     frame_change_fraction,
     frame_fingerprint,
 )
-from .prompt import SYSTEM, SYSTEM_LIVE, task_message
+from .prompt import SYSTEM, SYSTEM_LIVE, build_system, task_message
 from .provider import image_part
 
 
@@ -167,6 +167,7 @@ def run(
     no_progress_limit: int = 3,
     compact_threshold_tokens: int = 40_000,
     compact_keep_turns: int = 6,
+    tools_mode: bool = False,
     answer_allowed: bool = False,
     prose_budget: int = 2,
     done_check: Callable[[str, list[Turn]], bool] | None = None,
@@ -239,9 +240,7 @@ def run(
     system_text = (
         system_prompt
         if system_prompt is not None
-        else SYSTEM_LIVE
-        if live
-        else SYSTEM
+        else build_system(live=live, variant="tools" if tools_mode else "full")
     )
     messages: list[dict] = [
         {"role": "system", "content": system_text},
@@ -340,13 +339,75 @@ def run(
                             "kept_turns": compact_keep_turns,
                         })
             t0 = time.time()
-            reply = chat(messages)
+            raw_reply = chat(messages)
+            tool_mode = isinstance(raw_reply, dict)
+            raw_tool_calls: list[dict] = []
+            if tool_mode:
+                reply = raw_reply.get("content") or ""
+                raw_tool_calls = raw_reply.get("tool_calls") or []
+            else:
+                reply = raw_reply
             record({"t": t0, "turn": n, "kind": "reply", "text": reply})
+            if tool_mode:
+                record({"turn": n, "kind": "tool_calls", "tool_calls": raw_tool_calls})
 
             turn = Turn(n=n, reply=reply)
             turns.append(turn)
-            commands = parse(reply, allowed_verbs)
+            if tool_mode and raw_tool_calls:
+                commands = []
+                for tc in raw_tool_calls:
+                    fn = tc.get("function") or {}
+                    arguments = fn.get("arguments")
+                    if isinstance(arguments, str):
+                        try:
+                            arguments = json.loads(arguments)
+                        except ValueError:
+                            arguments = None
+                    commands.append(command_from_tool_call(fn.get("name", ""), arguments, allowed_verbs))
+            else:
+                commands = parse(reply, allowed_verbs)
             turn.commands = commands
+
+            def _append_history(pairs: list[tuple[str, Path | None]], feedback: str | None = None) -> None:
+                """Append maintainer history for this turn (text or tool mode)."""
+                if tool_mode and raw_tool_calls:
+                    messages.append({"role": "assistant", "content": reply, "tool_calls": raw_tool_calls})
+                    for idx, tc in enumerate(raw_tool_calls):
+                        if idx < len(pairs):
+                            obs_text, png = pairs[idx]
+                        else:
+                            obs_text, png = "(not executed - turn ended before this call)", None
+                        messages.append({
+                            "role": "tool",
+                            "tool_call_id": tc.get("id", ""),
+                            "content": obs_text,
+                        })
+                        if png is not None:
+                            messages.append({"role": "user", "content": [
+                                {"type": "text", "text": "This is what the screen looks like after the tool was executed."},
+                                image_part(png),
+                            ]})
+                    if feedback is not None:
+                        messages.append({"role": "user", "content": feedback})
+                elif capture is None:
+                    messages.append({"role": "assistant", "content": reply})
+                    joined = "\n".join(o for o, _ in pairs)
+                    if feedback is not None:
+                        joined = f"{joined}\n{feedback}" if joined else feedback
+                    messages.append({"role": "user", "content": f"Result:\n{joined}"})
+                else:
+                    messages.append({"role": "assistant", "content": reply})
+                    for obs_text, png in pairs:
+                        content: list[dict] = [{"type": "text", "text": f"Result:\n{obs_text}"}]
+                        if png is not None:
+                            content.append({
+                                "type": "text",
+                                "text": "This is what the screen looks like after the tool was executed.",
+                            })
+                            content.append(image_part(png))
+                        messages.append({"role": "user", "content": content})
+                    if feedback is not None:
+                        messages.append({"role": "user", "content": feedback})
 
             if commands and not any(c.ok for c in commands):
                 # HI-15, per-line (Audit A): a turn with no executable command
@@ -359,7 +420,7 @@ def run(
                 # the prose budget, then stops visibly (assumed MD-34/35).
                 if any(c.verb in VERBS for c in commands) or any(
                     c.error_kind == "unknown-verb" and _looks_like_command(c.line) for c in commands
-                ):
+                ) or (tool_mode and raw_tool_calls):
                     # (2026-12-26) an unknown-verb COMMAND attempt (e.g.
                     # ``scroll down 3`` before scroll existed) is an error to
                     # feed back, never a spoken answer that ends the task.
@@ -378,8 +439,7 @@ def run(
                     record({"turn": n, "kind": "observation", "text": feedback})
                     if spend_prose_turn(n):
                         return result
-                    messages.append({"role": "assistant", "content": reply})
-                    messages.append({"role": "user", "content": "Result:\n" + "\n".join(turn.observations)})
+                    _append_history([(o, None) for o in turn.observations[:len(commands)]], feedback)
                     continue
                 if answer_allowed:
                     # The reply is the answer (user decision, 2026-12-23).
@@ -406,6 +466,17 @@ def run(
             prose_streak = 0  # an executable turn resets the prose budget
 
             if not commands:
+                if answer_allowed and reply.strip():
+                    # Tool mode with a text-only reply on a Q&A-declared run
+                    # (voice): the text is the answer, as in prose mode.
+                    answer = reply.strip()
+                    obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "observation", "text": obs})
+                    result.done = True
+                    result.summary = answer
+                    result.stopped = "answer"
+                    return result
                 obs = "ERROR: no command lines in your reply. Reply with command lines only."
                 turn.observations.append(obs)
                 messages.append({"role": "assistant", "content": reply})
@@ -593,23 +664,7 @@ def run(
                             obs, png0 = results[-1]
                             results[-1] = (f"{obs}\n{warn}", png0)
 
-            messages.append({"role": "assistant", "content": reply})
-            if capture is None:
-                messages.append(
-                    {"role": "user", "content": "Result:\n" + "\n".join(turn.observations)}
-                )
-            else:
-                for obs, png in results:
-                    content: list[dict] = [{"type": "text", "text": f"Result:\n{obs}"}]
-                    if png is not None:
-                        content.append(
-                            {
-                                "type": "text",
-                                "text": "This is what the screen looks like after the tool was executed.",
-                            }
-                        )
-                        content.append(image_part(png))
-                    messages.append({"role": "user", "content": content})
+            _append_history(results)
     except BaseException as exc:  # HI-20: terminal entry must name the failure
         error = exc
         raise

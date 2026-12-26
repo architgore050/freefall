@@ -212,3 +212,95 @@ def parse(reply: str, allowed: tuple[str, ...] | None = None) -> list[Command]:
         if cmd is not None and cmd.ok and cmd.verb == "done":
             break  # nothing after an ok done is part of the task
     return commands
+
+
+# --- JSON tool-calling mode (opt-in --tools): same verbs as OpenAI function
+# schemas. Validation mirrors the text parser (bounds, error_kinds, the
+# looks-like-keyname warning) so both grammars share one executor pipeline.
+
+def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+TOOL_SCHEMAS: list[dict] = [
+    _fn("click", "Click at X Y on a 0-1000 grid of the screenshot (0 0 top-left).",
+        {"x": {"type": "integer"}, "y": {"type": "integer"}}, ["x", "y"]),
+    _fn("scroll", "Scroll the focused view. direction: down/up/left/right; ticks default 3, max 50.",
+        {"direction": {"type": "string", "enum": list(SCROLL_DIRECTIONS)},
+         "ticks": {"type": "integer"}}, ["direction"]),
+    _fn("type", "Type text into the focused field.",
+        {"text": {"type": "string"}}, ["text"]),
+    _fn("press", "Press a key or chord, e.g. return, ctrl+a.",
+        {"key": {"type": "string"}}, ["key"]),
+    _fn("open", "Open an application by name.",
+        {"name": {"type": "string"}}, ["name"]),
+    _fn("wait", "Idle for seconds (default 5, max 30) while a page/app loads, then look again.",
+        {"seconds": {"type": "number"}}, []),
+    _fn("say", "Tell the user something out loud.",
+        {"text": {"type": "string"}}, ["text"]),
+    _fn("done", "Finish the task; summary says what actually happened.",
+        {"summary": {"type": "string"}}, ["summary"]),
+]
+
+
+def tool_schemas(allowed: tuple[str, ...] | None = None) -> list[dict]:
+    if allowed is None:
+        return TOOL_SCHEMAS
+    return [s for s in TOOL_SCHEMAS if s["function"]["name"] in allowed]
+
+
+def command_from_tool_call(name: str, arguments, allowed: tuple[str, ...] | None = None) -> Command:
+    """Validate one JSON tool call into a Command (same rules as text parse)."""
+    verb = (name or "").strip().lower()
+    line = f"{verb} {arguments!r}" if arguments else verb
+    if verb not in VERBS:
+        return Command(verb=verb, line=line, error=f"unknown command {verb!r}", error_kind="unknown-verb")
+    if allowed is not None and verb not in allowed:
+        return Command(verb=verb, line=line, error=f"verb {verb!r} not in toolset", error_kind="not-in-toolset")
+    if not isinstance(arguments, dict):
+        return Command(verb=verb, line=line, error="tool arguments must be an object", error_kind="bad-args")
+    args = arguments
+    if verb == "click":
+        x, y = args.get("x"), args.get("y")
+        if not isinstance(x, int) or isinstance(x, bool) or not isinstance(y, int) or isinstance(y, bool):
+            return Command(verb=verb, line=line, error="click coordinates must be integers", error_kind="bad-args")
+        if not (0 <= x <= GRID_MAX and 0 <= y <= GRID_MAX):
+            return Command(verb=verb, line=line, error=f"click coordinates out of range (0-{GRID_MAX}): click {x} {y}", error_kind="out-of-range")
+        return Command(verb=verb, line=f"click {x} {y}", args={"x": x, "y": y})
+    if verb == "scroll":
+        direction = str(args.get("direction", "")).lower()
+        if direction not in SCROLL_DIRECTIONS:
+            return Command(verb=verb, line=line, error="scroll needs: scroll down|up|left|right [TICKS]", error_kind="bad-args")
+        ticks = args.get("ticks", SCROLL_DEFAULT_TICKS)
+        if not isinstance(ticks, int) or isinstance(ticks, bool):
+            return Command(verb=verb, line=line, error="scroll ticks must be an integer", error_kind="bad-args")
+        if not 1 <= ticks <= SCROLL_MAX_TICKS:
+            return Command(verb=verb, line=line, error=f"scroll ticks must be 1-{SCROLL_MAX_TICKS} (got {ticks})", error_kind="out-of-range")
+        return Command(verb=verb, line=f"scroll {direction} {ticks}", args={"direction": direction, "ticks": ticks})
+    if verb == "wait":
+        seconds = args.get("seconds", WAIT_DEFAULT_S)
+        if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) or not math.isfinite(seconds) or seconds <= 0:
+            return Command(verb=verb, line=line, error="wait seconds must be > 0", error_kind="bad-args")
+        if seconds > WAIT_MAX_S:
+            return Command(verb=verb, line=line, error=f"wait max {WAIT_MAX_S}s per call (got {seconds})", error_kind="out-of-range")
+        if float(seconds).is_integer():
+            seconds = int(seconds)
+        return Command(verb=verb, line=f"wait {seconds}", args={"seconds": seconds})
+    if verb == "press":
+        key = args.get("key") or args.get("text") or ""
+        if not str(key).strip():
+            return Command(verb=verb, line=line, error="press needs a key", error_kind="bad-args")
+        return Command(verb=verb, line=f"press {key}", args={"text": str(key)})
+    text_key = {"type": "text", "open": "name", "say": "text", "done": "summary"}[verb]
+    text = args.get(text_key) or args.get("text") or ""
+    if not str(text).strip():
+        return Command(verb=verb, line=line, error=f"{verb} needs an argument", error_kind="bad-args")
+    warning = "looks-like-keyname" if verb == "type" and looks_like_keyname(str(text)) else None
+    return Command(verb=verb, line=f"{verb} {text}", args={"text": str(text)}, warning=warning)

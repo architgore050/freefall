@@ -274,6 +274,7 @@ def voice_loop(
     trace_path: Path | None = None,
     max_wall_time_s: float | None = 600.0,
     compact_threshold_tokens: int = 40_000,
+    tools_mode: bool = False,
     wav_dir: Path | None = None,
     print_fn: Callable[[str], None] = print,
 ) -> int:
@@ -334,6 +335,7 @@ def voice_loop(
                 trace_path=trace_path,
                 max_wall_time_s=max_wall_time_s,
                 compact_threshold_tokens=compact_threshold_tokens,
+                tools_mode=tools_mode,
                 capture=capture,
                 initial_frame=initial_frame,
                 live=live,

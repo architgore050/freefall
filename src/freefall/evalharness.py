@@ -392,6 +392,7 @@ def run_task(
     max_turns: int = 5,
     capture=None,
     thinking: str = "off",
+    tool_state: dict | None = None,
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
@@ -402,7 +403,11 @@ def run_task(
     """
     if thinking not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
-    system = build_system(variant=ablation.prompt_variant)
+    system = build_system(
+        variant="tools" if tool_state is not None else ablation.prompt_variant
+    )
+    if tool_state is not None:
+        tool_state["allowed"] = TOOLSETS[ablation.toolset]
     seen: list[list[dict]] = []
 
     def recording_chat(messages: list[dict]) -> str:
@@ -421,6 +426,7 @@ def run_task(
             "initial_frame": ablation.initial_frame,
             "per_action_frames": ablation.per_action_frames,
             "thinking": thinking,
+            "tools": tool_state is not None,
         }
         try:
             result = brain.run(
@@ -480,6 +486,7 @@ def run_all(
     max_turns: int = 5,
     capture_factory=None,
     thinking: str = "off",
+    tool_state: dict | None = None,
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -496,6 +503,7 @@ def run_all(
                     max_turns=max_turns,
                     capture=capture,
                     thinking=thinking,
+                    tool_state=tool_state,
                 )
             )
     return rows

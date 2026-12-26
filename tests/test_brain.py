@@ -456,6 +456,68 @@ def test_compaction_disabled_at_zero(tmp_path: Path):
     assert '"kind": "compact"' not in (tmp_path / "t.jsonl").read_text()
 
 
+def _tool_call(call_id, name, arguments):
+    import json as _json
+
+    return {
+        "id": call_id,
+        "type": "function",
+        "function": {"name": name, "arguments": _json.dumps(arguments)},
+    }
+
+
+def test_tool_mode_flow_records_and_history_shape(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append([dict(m) for m in messages])
+        n = len(seen)
+        if n == 1:
+            return {"content": "", "tool_calls": [_tool_call("c1", "open", {"name": "calculator"})]}
+        if n == 2:
+            return {"content": "", "tool_calls": [_tool_call("c2", "click", {"x": 500, "y": 500})]}
+        return {"content": "", "tool_calls": [_tool_call("c3", "done", {"summary": "computed"})]}
+
+    rec, execute = recorder()
+    result = brain.run("compute", chat, execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    assert [c.verb for c in rec] == ["open", "click", "done"]
+    assert result.done_claimed and result.stopped == "done_unverified"
+    # Turn 3's request must carry assistant tool_calls + tool results w/ ids.
+    turn3 = seen[2]
+    tool_msgs = [m for m in turn3 if m.get("role") == "tool"]
+    assert [m["tool_call_id"] for m in tool_msgs] == ["c1", "c2"]
+    assert any(m.get("tool_calls") for m in turn3 if m.get("role") == "assistant")
+
+
+def test_tool_mode_malformed_arguments_feedback(tmp_path: Path):
+    seen = []
+
+    def chat(messages):
+        seen.append([dict(m) for m in messages])
+        if len(seen) == 1:
+            return {"content": "", "tool_calls": [
+                {"id": "b1", "type": "function",
+                 "function": {"name": "click", "arguments": "{bad json"}}]}
+        return {"content": "", "tool_calls": [_tool_call("b2", "done", {"summary": "recovered"})]}
+
+    rec, execute = recorder()
+    result = brain.run(
+        "compute", chat, DryRun(tmp_path / "t.jsonl").run, max_turns=5, answer_allowed=True
+    )
+    assert result.done_claimed
+    tool_msgs = [m for m in seen[1] if m.get("role") == "tool"]
+    assert tool_msgs and "ERROR" in tool_msgs[0]["content"]
+
+
+def test_tool_mode_text_reply_answers_when_allowed():
+    def chat(messages):
+        return {"content": "The answer is four.", "tool_calls": []}
+
+    _, execute = recorder()
+    result = brain.run("what is 2+2?", chat, execute, max_turns=3, answer_allowed=True)
+    assert result.stopped == "answer" and result.summary == "The answer is four."
+
+
 def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Path):
     seen = []
 
