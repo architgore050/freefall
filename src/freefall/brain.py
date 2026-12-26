@@ -17,7 +17,7 @@ from .framediff import (
     frame_change_fraction,
     frame_fingerprint,
 )
-from .prompt import SYSTEM, SYSTEM_LIVE, build_system, task_message
+from .prompt import SYSTEM, SYSTEM_LIVE, TRAVERSAL_RULES, build_system, task_message
 from .provider import image_part
 
 
@@ -89,11 +89,17 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 
 
 # --- context compaction (user, 2026-12-26: must-have for long tasks) --------
-# Append-only history fills a 56K window in ~30-50 framed turns. Compaction
-# is deliberately cheap: NO summarization model call — drop the middle turns
-# (and their frames), keep system + task + the last few turns verbatim. The
-# one cost is a re-prefill of the kept suffix (prefix changes), amortized
-# over the turns the compaction buys back.
+# Append-only history fills a 56K window in ~30-50 framed turns. In computer
+# use the screen frames ARE the main information, so compaction must never
+# just drop them blind: SUMMARIZE-THEN-DROP - one model call (the caller's
+# ``summarize`` callable) condenses the segment about to be dropped, frames
+# included, into a text summary of task progress + every important visible
+# fact; the summary is inserted as a marked user message and only then are
+# those turns/frames removed. The last K turns stay verbatim with frames.
+# If the summary call is unavailable or fails, fall back to the v1 drop
+# behavior (strip old images, then drop middle turns) traced as
+# "summary_failed_fallback_drop"; if even summary+tail cannot fit, drop
+# middle turns after summarization as a last resort (also traced).
 #
 # Trigger (redesigned 2026-12-26 after run 20261226T161420 died at turn ~26
 # with "request (58003 tokens) exceeds the available context size (57344)"):
@@ -105,14 +111,10 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 # usable = limit - reserved buffer, prune old tool outputs first, then
 # summarise keeping a recent tail, one-shot overflow recovery): we trigger
 # on the latest server-reported prompt_tokens plus a margin for the next
-# turn, tiered drop-old-images then drop-middle-turns, and stop honestly
-# (stopped="context") instead of dying on an HTTP 400 when even the
-# minimal history cannot fit. The estimate remains only as a fallback for
-# chat functions that report no usage (tests, mocks) and as the scaling
-# ruler for predicting post-compaction size. No summary model call: unlike
-# OpenCode's coding sessions, this task's state is the screen + task text,
-# the recent frames are kept verbatim, and a summary call on a 56K local
-# model would itself risk overflow and cost a full prefill.
+# turn, and stop honestly (stopped="context") instead of dying on an
+# HTTP 400 when even the minimal history cannot fit. The estimate remains
+# only as a fallback for chat functions that report no usage (tests, mocks)
+# and as the scaling ruler for predicting post-compaction size.
 
 IMAGE_TOKEN_ESTIMATE = 1200
 # Floor for the next-turn margin when no actual per-turn delta is known
@@ -153,18 +155,26 @@ def _looks_like_command(line: str) -> bool:
     return second[0].isdigit() or second.lower() in ("down", "up", "left", "right") or parts[1][:1] in "\"'"
 
 
-def _compact(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
-    """System + task (text only) + marker + last ``keep_turns`` turns."""
-    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
-    if len(assistant_idx) <= keep_turns:
-        return messages, 0
-    first_kept = assistant_idx[-keep_turns]
+def _task_text_message(messages: list[dict]) -> dict:
+    """The task message (index 1) with any image parts stripped: the text is
+    kept verbatim across every compaction, its frame must be summarized
+    before it goes (see _try_summarize_then_drop)."""
     task_msg = dict(messages[1]) if len(messages) > 1 else {"role": "user", "content": ""}
     if isinstance(task_msg.get("content"), list):
         task_msg["content"] = [
             p for p in task_msg["content"]
             if not (isinstance(p, dict) and p.get("type") in ("image_url", "image_path", "image"))
         ]
+    return task_msg
+
+
+def _compact(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
+    """System + task (text only) + marker + last ``keep_turns`` turns."""
+    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(assistant_idx) <= keep_turns:
+        return messages, 0
+    first_kept = assistant_idx[-keep_turns]
+    task_msg = _task_text_message(messages)
     removed = first_kept - 2
     marker = {
         "role": "user",
@@ -206,6 +216,84 @@ def _strip_old_images(messages: list[dict], keep_turns: int) -> tuple[list[dict]
     return out, dropped
 
 
+def _image_part_count(messages: list[dict]) -> int:
+    return sum(
+        1
+        for m in messages
+        if isinstance(m.get("content"), list)
+        for p in m["content"]
+        if isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES
+    )
+
+
+def _try_summarize_then_drop(
+    messages: list[dict],
+    keep_turns: int,
+    summarize: Callable[[list[dict]], str] | None,
+) -> tuple[list[dict] | None, dict]:
+    """Tier 1: summarize the segment about to be dropped, THEN drop it.
+
+    The segment is every message after system+task up to the last
+    ``keep_turns`` assistant turns (the task message itself is included so
+    its initial frame reaches the summarizer; its text is kept separately
+    in the compacted history). ``summarize(segment)`` receives those exact
+    messages - image parts included - and returns summary text. On success
+    the candidate is system + task-text + summary marker + kept tail
+    verbatim (frames included). On any failure (no callable, exception,
+    empty text) returns (None, info) with ``attempted`` set so the caller
+    falls back to the v1 drop behavior traced as
+    "summary_failed_fallback_drop". Nothing is mutated."""
+    info: dict = {
+        "attempted": False,
+        "summarized_turns": 0,
+        "summary_chars": 0,
+        "removed_messages": 0,
+        "segment_images": 0,
+        "summary_error": None,
+    }
+    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    keep = max(1, keep_turns)
+    if len(assistant_idx) <= keep or len(messages) < 3:
+        return None, info
+    first_kept = assistant_idx[-keep]
+    segment = list(messages[1:first_kept])
+    info["attempted"] = True
+    info["segment_images"] = _image_part_count(segment)
+    info["removed_messages"] = first_kept - 2
+    if summarize is None:
+        info["summary_error"] = "summarize unavailable"
+        return None, info
+    try:
+        text = summarize(segment)
+    except Exception as exc:  # the caller falls back to v1 drop behavior
+        info["summary_error"] = f"{type(exc).__name__}: {exc}"
+        return None, info
+    if not text or not str(text).strip():
+        info["summary_error"] = "empty summary"
+        return None, info
+    summary = str(text).strip()
+    seg_turns = sum(1 for m in segment if m.get("role") == "assistant")
+    marker = {
+        "role": "user",
+        "content": f"[context compacted: summary of {seg_turns} earlier turns]\n{summary}",
+    }
+    info["summarized_turns"] = seg_turns
+    info["summary_chars"] = len(summary)
+    candidate = [messages[0], _task_text_message(messages), marker, *messages[first_kept:]]
+    return candidate, info
+
+
+def _drop_middle_after_summary(messages: list[dict], keep_turns: int) -> tuple[list[dict], int]:
+    """Last resort after summarization: keep system + task + summary marker
+    (index 2) + the last ``keep_turns`` turns, dropping middle turns.
+    Returns (new_messages, dropped_message_count)."""
+    assistant_idx = [i for i, m in enumerate(messages) if m.get("role") == "assistant"]
+    if len(assistant_idx) <= keep_turns:
+        return messages, 0
+    first_kept = assistant_idx[-keep_turns]
+    return [*messages[:3], *messages[first_kept:]], first_kept - 3
+
+
 def _prompt_tokens_of(usage) -> int | None:
     """Actual prompt tokens from a server usage dict, or None."""
     if not isinstance(usage, dict):
@@ -235,10 +323,12 @@ def run(
     compact_threshold_tokens: int = 40_000,
     compact_keep_turns: int = 6,
     context_tokens: int = 57_344,
+    summarize: Callable[[list[dict]], str] | None = None,
     tools_mode: bool = False,
     answer_allowed: bool = False,
     prose_budget: int = 2,
     done_check: Callable[[str, list[Turn]], bool] | None = None,
+    traversal_prompt: bool = False,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -278,13 +368,21 @@ def run(
     would exceed ``context_tokens`` (the hard server budget, default
     57344 = profile A's verified 56K), or reaches
     ``compact_threshold_tokens`` actual tokens - whichever is sooner.
-    Tier 1 drops old frames (text kept), tier 2 drops middle turns keeping
-    system + task text + the last ``compact_keep_turns`` turns; every
-    compaction is traced with prompt_tokens before/after. If even the
-    minimal history cannot fit, the run stops ``stopped="context"``
-    instead of sending a request the server will reject. With no usage
-    reported, the historical estimated-token trigger applies.
-    ``compact_threshold_tokens=0`` or ``context_tokens=0`` disables it.
+    Tier order on trigger: (1) summarize-then-drop - the caller's
+    ``summarize(segment)`` callable condenses the dropped segment (frames
+    included) into a text summary inserted as a marked user message
+    ("[context compacted: summary of N earlier turns]"), and only then are
+    those turns/frames removed; the last ``compact_keep_turns`` turns stay
+    verbatim with frames. (2) If ``summarize`` is None or fails, fall back
+    to the v1 drop behavior (strip old frames, then drop middle turns)
+    traced with note "summary_failed_fallback_drop". (3) If even
+    summary+tail cannot fit, drop middle turns after summarization as a
+    last resort. Every compaction is traced with prompt_tokens
+    before/after. If even the minimal history cannot fit, the run stops
+    ``stopped="context"`` instead of sending a request the server will
+    reject. With no usage reported, the historical estimated-token trigger
+    applies. ``compact_threshold_tokens=0`` or ``context_tokens=0``
+    disables it (``summarize`` is then never called).
 
     Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
     a ``done`` claim is verified only when the caller-supplied ``done_check``
@@ -330,6 +428,8 @@ def run(
         if system_prompt is not None
         else build_system(live=live, variant="tools" if tools_mode else "full")
     )
+    if traversal_prompt:
+        system_text = f"{system_text}\n{TRAVERSAL_RULES}\n"
     messages: list[dict] = [
         {"role": "system", "content": system_text},
         {"role": "user", "content": task_message(task)},
@@ -414,7 +514,9 @@ def run(
                 "context_tokens": context_tokens,
                 "compact_threshold_tokens": compact_threshold_tokens,
                 "compact_keep_turns": compact_keep_turns,
+                "summarize": summarize is not None,
                 "allowed_verbs": list(allowed_verbs) if allowed_verbs is not None else None,
+                "traversal_prompt": traversal_prompt,
             }
         )
         if want_initial:
@@ -463,27 +565,63 @@ def run(
                             return prompt_before * est_after // est_before
                         return est_after
 
-                    cand, dropped = _strip_old_images(messages, compact_keep_turns)
-                    est_after = _estimate_tokens(cand)
+                    # Tier 1: SUMMARIZE-THEN-DROP. The segment's frames reach
+                    # the summarizer BEFORE anything is removed; only the
+                    # summary marker survives from the dropped segment.
+                    cand_s, sinfo = _try_summarize_then_drop(
+                        messages, compact_keep_turns, summarize
+                    )
                     tier_parts: list[str] = []
                     removed = 0
-                    kept = compact_keep_turns
-                    if dropped and _predicted(est_after) + margin <= context_tokens:
-                        messages, tier_parts = cand, ["drop_images"]
-                    else:
-                        if dropped:
-                            messages, tier_parts = cand, ["drop_images"]
-                        removed = 0
-                        while True:
-                            cand2, removed_try = _compact(messages, kept)
-                            est_after = _estimate_tokens(cand2)
-                            removed = removed_try
-                            if removed_try == 0 or kept <= 1 or _predicted(est_after) + margin <= context_tokens:
-                                break
+                    dropped = 0
+                    kept = max(1, compact_keep_turns)
+                    note = None
+                    est_after = est_before
+                    if cand_s is not None:
+                        messages = cand_s
+                        tier_parts = ["summarize_then_drop"]
+                        removed = sinfo["removed_messages"]
+                        dropped = sinfo["segment_images"]
+                        est_after = _estimate_tokens(messages)
+                        # Tier 3 (last resort): even summary+tail too big ->
+                        # drop middle turns after summarization.
+                        while (
+                            kept > 1
+                            and _predicted(est_after) + margin > context_tokens
+                            if prompt_before is not None
+                            else kept > 1 and est_after > context_tokens
+                        ):
                             kept = max(1, kept // 2)
-                        if removed:
-                            messages = cand2
+                            cand3, extra = _drop_middle_after_summary(messages, kept)
+                            if not extra:
+                                break
+                            messages = cand3
+                            removed += extra
+                            est_after = _estimate_tokens(messages)
                             tier_parts.append("drop_middle")
+                    else:
+                        # Tier 2: summary unavailable/failed -> v1 drop
+                        # behavior (strip old images, then middle turns).
+                        if sinfo["attempted"]:
+                            note = "summary_failed_fallback_drop"
+                        cand, dropped = _strip_old_images(messages, compact_keep_turns)
+                        est_after = _estimate_tokens(cand)
+                        if dropped and _predicted(est_after) + margin <= context_tokens:
+                            messages, tier_parts = cand, ["drop_images"]
+                        else:
+                            if dropped:
+                                messages, tier_parts = cand, ["drop_images"]
+                            removed = 0
+                            while True:
+                                cand2, removed_try = _compact(messages, kept)
+                                est_after = _estimate_tokens(cand2)
+                                removed = removed_try
+                                if removed_try == 0 or kept <= 1 or _predicted(est_after) + margin <= context_tokens:
+                                    break
+                                kept = max(1, kept // 2)
+                            if removed:
+                                messages = cand2
+                                tier_parts.append("drop_middle")
                     still_too_big = (
                         _predicted(est_after) + margin > context_tokens
                         if prompt_before is not None
@@ -501,6 +639,11 @@ def run(
                             "removed_messages": removed,
                             "dropped_images": dropped,
                             "kept_turns": kept,
+                            "note": note,
+                            "summarized_turns": sinfo["summarized_turns"],
+                            "summary_chars": sinfo["summary_chars"],
+                            "segment_images_summarized": sinfo["segment_images"] if cand_s is not None else 0,
+                            "summary_error": sinfo["summary_error"] if cand_s is None else None,
                         })
                     # The last actual reading describes the pre-compaction
                     # history; it is stale until the next reply reports anew.
@@ -536,18 +679,34 @@ def run(
                     and "exceed" in _msg and "context" in _msg
                 ):
                     raise
-                _cand, _removed = _compact(messages, max(1, compact_keep_turns // 2))
+                _rec_keep = max(1, compact_keep_turns // 2)
+                _cand_s, _sinfo = _try_summarize_then_drop(messages, _rec_keep, summarize)
+                if _cand_s is not None:
+                    _cand, _removed = _cand_s, _sinfo["removed_messages"]
+                    _tier = "summarize_then_drop+overflow_recovery"
+                    _note = None
+                    _dropped = _sinfo["segment_images"]
+                else:
+                    _cand, _removed = _compact(messages, _rec_keep)
+                    _tier = "overflow_recovery"
+                    _note = "summary_failed_fallback_drop" if _sinfo["attempted"] else None
+                    _dropped = 0
                 if not _removed:
                     raise
                 record({
-                    "kind": "compact", "turn": n, "tier": "overflow_recovery",
+                    "kind": "compact", "turn": n, "tier": _tier,
                     "trigger": "actual",
                     "prompt_tokens_before": usage_state["last_prompt"],
                     "est_tokens_before": _estimate_tokens(messages),
                     "est_tokens_after": _estimate_tokens(_cand),
                     "removed_messages": _removed,
-                    "dropped_images": 0,
-                    "kept_turns": max(1, compact_keep_turns // 2),
+                    "dropped_images": _dropped,
+                    "kept_turns": _rec_keep,
+                    "note": _note,
+                    "summarized_turns": _sinfo["summarized_turns"],
+                    "summary_chars": _sinfo["summary_chars"],
+                    "segment_images_summarized": _sinfo["segment_images"] if _cand_s is not None else 0,
+                    "summary_error": _sinfo["summary_error"] if _cand_s is None else None,
                 })
                 messages = _cand
                 usage_state["last_prompt"] = usage_state["prev_prompt"] = None

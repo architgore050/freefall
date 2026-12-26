@@ -739,6 +739,24 @@ def test_observe_sends_one_initial_frame_with_the_task(tmp_path: Path):
     assert content[2]["type"] == "image_url"
 
 
+def test_traversal_prompt_appends_rules_only_when_set(tmp_path: Path):
+    systems = []
+
+    def chat(messages):
+        systems.append(messages[0]["content"])
+        return 'done "ok"'
+
+    _, execute = recorder()
+    brain.run("sweep the list", chat, execute, max_turns=2, trace_path=tmp_path / "t.jsonl")
+    assert "systematic sweep" not in systems[0]
+    brain.run(
+        "sweep the list", chat, execute, max_turns=2, trace_path=tmp_path / "t2.jsonl",
+        traversal_prompt=True,
+    )
+    assert "systematic sweep" in systems[1] and "identical to one you already saw" in systems[1]
+    assert '"traversal_prompt": true' in (tmp_path / "t2.jsonl").read_text()
+
+
 def _trace_entries(tmp_path: Path) -> list[dict]:
     import json
 

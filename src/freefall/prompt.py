@@ -172,3 +172,26 @@ def build_system(*, live: bool = False, variant: str = "full") -> str:
 
 def task_message(task: str) -> str:
     return f"Task: {task}"
+
+
+# REPEAT-EXP-2 ablation (--traversal-prompt): systematic-traversal rules,
+# appended only when the flag is set so the default prompt is unchanged.
+# Targets the reload-loop cycle in run 20261226T161420, where the model
+# re-entered already-visited pages via identical loading screens.
+TRAVERSAL_RULES = """\
+Traversal rules (systematic sweep):
+- Before acting on a new screen, name its landmark to yourself (page title,
+  heading, selected item, counts) and remember which items you have already
+  visited. Sweep a list/feed in order: finish each item, then move to the
+  NEXT unvisited item; do not restart the sweep from the first item.
+- Stay in place when you can: to reach the next item prefer scrolling,
+  paging, or an in-page next/back control over navigating away and coming
+  back through a list/overview.
+- If a screen looks identical to one you already saw (same skeleton,
+  spinner, list, or page), treat that as proof you are backtracking: do
+  NOT repeat the navigation that brought you here. Change strategy -
+  advance to the next unvisited item, continue in place, or, if every
+  item has been visited, finish honestly with what you found.
+- A loading skeleton/spinner looks the same on every page and tells you
+  nothing about progress: wait once for the real content, note the
+  distinguishing landmark of the loaded page, then act on the content."""

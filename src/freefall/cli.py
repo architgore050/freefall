@@ -33,6 +33,56 @@ DEFAULT_MODEL = "holo4-27b"
 DEFAULT_TIMEOUT_S = 600.0
 
 
+def _summarizer(base_url: str, model: str, timeout_s: float, model_log):
+    """The compaction summarizer handed to brain.run: ONE provider.chat call
+    over the dropped segment - frames included, since the screen is the main
+    information in computer use - thinking off, capped at ~2048 tokens, same
+    model/endpoint as the task calls. Logged via model_log like every call
+    (provider.chat logs the payload/response); its turn marker is negative
+    (-1, -2, ...) so summary calls never collide with task turn numbers in
+    requests.jsonl. No on_usage is passed: the summary call's own prompt size
+    must not become the brain's compaction-trigger reading."""
+    summary_calls = {"n": 0}
+
+    def summarize(segment: list[dict]) -> str:
+        summary_calls["n"] += 1
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You condense earlier computer-use history for a task that is "
+                    "still in progress. Write a concise but complete summary that "
+                    "preserves: task progress and what has already been done/actions "
+                    "taken, and EVERY important visual fact from the screen frames - "
+                    "visible text, numbers, analytics, labels and UI state that a "
+                    "later step may need. If the segment contains an earlier "
+                    "'[context compacted: summary of ...]' marker, fold it into the "
+                    "new summary. Reply with the summary text only."
+                ),
+            },
+            *segment,
+            {
+                "role": "user",
+                "content": (
+                    "Summarize the history above (including everything visible in "
+                    "the screen frames) as described. Summary text only."
+                ),
+            },
+        ]
+        return provider.chat(
+            base_url,
+            model,
+            messages,
+            max_tokens=2048,
+            timeout_s=timeout_s,
+            model_log=model_log,
+            turn=-summary_calls["n"],
+            thinking="off",
+        )
+
+    return summarize
+
+
 class _Session:
     """Chat, executor and capture wiring shared by `run` and `voice`."""
 
@@ -79,6 +129,8 @@ class _Session:
             )
 
         self.chat = chat
+
+        self.summarize = _summarizer(self.base_url, args.model, args.timeout, self.model_log)
 
         self.desk: desktop.Desktop | None = None
         if args.live:
@@ -160,10 +212,12 @@ def _run(args: argparse.Namespace) -> int:
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
             context_tokens=args.context_tokens,
+            summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             # MD-35 (assumed): `run` is action-required by default; a Q&A
             # caller (describe-screen) declares --answer-allowed.
             answer_allowed=args.answer_allowed,
+            traversal_prompt=getattr(args, "traversal_prompt", False),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -223,7 +277,9 @@ def _voice(args: argparse.Namespace) -> int:
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
             context_tokens=args.context_tokens,
+            summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
+            traversal_prompt=getattr(args, "traversal_prompt", False),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -298,6 +354,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             capture_factory=capture_factory,
             thinking=args.thinking,
             tool_state=tool_state if getattr(args, "tools", False) else None,
+            summarize=_summarizer(base_url, args.model, args.timeout, model_log),
         )
         print(f"model io: {model_log.path}")
     else:
@@ -341,6 +398,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-p", type=float, default=None, help="nucleus top_p; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
+    p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
 
 
 def main(argv: list[str] | None = None) -> int:
