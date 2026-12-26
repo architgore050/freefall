@@ -9,7 +9,7 @@ you send, then it is your turn again.
 
 Commands:
   click X Y      click at X Y on a 0-1000 grid of the screenshot (0 0 top-left)
-  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50)
+  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50; 1 tick ≈ 100px, ~16 ticks ≈ one full screen)
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
@@ -51,7 +51,7 @@ send, then it is your turn again.
 
 Commands:
   click X Y      click at X Y on a 0-1000 grid of the screenshot (0 0 top-left)
-  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50)
+  scroll DIR [TICKS]   scroll down/up/left/right (default 3 ticks, max 50; 1 tick ≈ 100px, ~16 ticks ≈ one full screen)
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name

@@ -11,10 +11,10 @@ from pathlib import Path
 
 from .commands import Command, suffix_for
 
-# HI-02 scroll magnitude: portal axis units per model tick. Sign convention
-# (positive = down/right) and this magnitude are calibrated by the supervised
-# live tick test — one constant to flip/tune.
-SCROLL_VALUE_PER_TICK = 1.0
+# HI-02 scroll magnitude: portal axis units per model tick. Calibrated
+# 2026-12-26 from run frames (correlation): 1 unit ≈ 12 px on this screen,
+# so 8 units ≈ one wheel notch (~100 px). Sign: positive = down/right.
+SCROLL_VALUE_PER_TICK = 8.0
 from .desktop import Desktop
 from .portal import PortalError
 

@@ -48,7 +48,8 @@ def test_scroll_down_posts_positive_vertical_axis():
     obs = live.Live(desk, (2560, 1600)).run(
         Command(verb="scroll", line="scroll down 3", args={"direction": "down", "ticks": 3})
     )
-    assert desk.calls == [("scroll", 0, 3.0)]
+    # 8 portal units/tick (calibrated ~=100px/tick on this screen).
+    assert desk.calls == [("scroll", 0, 24.0)]
     assert "scrolled down 3" in obs and "[posted]" in obs
 
 
@@ -57,7 +58,7 @@ def test_scroll_up_and_right_signs():
     ex = live.Live(desk, (2560, 1600))
     ex.run(Command(verb="scroll", line="scroll up 2", args={"direction": "up", "ticks": 2}))
     ex.run(Command(verb="scroll", line="scroll right 1", args={"direction": "right", "ticks": 1}))
-    assert desk.calls == [("scroll", 0, -2.0), ("scroll", 1, 1.0)]
+    assert desk.calls == [("scroll", 0, -16.0), ("scroll", 1, 8.0)]
 
 
 def test_wait_sleeps_the_requested_seconds_and_touches_nothing(monkeypatch):
