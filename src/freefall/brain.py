@@ -14,6 +14,7 @@ from .commands import VERBS, Command, command_from_tool_call, parse
 from .framediff import (
     FRAME_UNCHANGED_THRESHOLD,
     FrameFingerprint,
+    content_gradient,
     frame_change_fraction,
     frame_fingerprint,
 )
@@ -37,6 +38,13 @@ ChatFn = Callable[[list[dict]], str]
 # until the slice proves insufficient, per the final HI report section 7);
 # `say` skips the settle+capture entirely (screen-neutral).
 SETTLE_S = 0.5
+# REPEAT-EXP-2 Round 2 lever (a): with settle_until_stable_s set, the brain
+# polls captures every SETTLE_POLL_S until two consecutive polls are the same
+# state (framediff threshold) or the bound elapses, and sends only the final
+# frame - so transient loading waypoints (skeleton/spinner) never enter the
+# model's history as revisit-able states.
+SETTLE_POLL_S = 0.4
+SETTLE_QUIET_S = 1.6
 
 
 @dataclass
@@ -331,6 +339,9 @@ def run(
     traversal_prompt: bool = False,
     cycle_memory: bool = False,
     settle_s: float | None = None,
+    settle_until_stable_s: float | None = None,
+    settle_quiet_s: float | None = None,
+    settle_min_gradient: float | None = None,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -422,6 +433,12 @@ def run(
         raise ValueError(f"prose_budget must be >= 0, got {prose_budget}")
     if settle_s is not None and settle_s < 0:
         raise ValueError(f"settle_s must be >= 0, got {settle_s}")
+    if settle_until_stable_s is not None and settle_until_stable_s < 0:
+        raise ValueError(f"settle_until_stable_s must be >= 0, got {settle_until_stable_s}")
+    if settle_quiet_s is not None and settle_quiet_s < 0:
+        raise ValueError(f"settle_quiet_s must be >= 0, got {settle_quiet_s}")
+    if settle_min_gradient is not None and settle_min_gradient < 0:
+        raise ValueError(f"settle_min_gradient must be >= 0, got {settle_min_gradient}")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -553,6 +570,9 @@ def run(
                 "traversal_prompt": traversal_prompt,
                 "cycle_memory": cycle_memory,
                 "settle_s": SETTLE_S if settle_s is None else settle_s,
+                "settle_until_stable_s": settle_until_stable_s,
+                "settle_quiet_s": SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s,
+                "settle_min_gradient": settle_min_gradient,
             }
         )
         if want_initial:
@@ -1008,8 +1028,43 @@ def run(
                 png = None
                 if want_per_action and cmd.ok and cmd.verb != "say":
                     assert capture is not None  # checked above
-                    time.sleep(SETTLE_S if settle_s is None else settle_s)
-                    png = capture()
+                    if settle_until_stable_s:
+                        # Poll until the screen is sustained-stable (quiet
+                        # window) and, when a gradient gate is set, looks like
+                        # content rather than a flat loading placeholder;
+                        # bounded by settle_until_stable_s. Only the final
+                        # frame is recorded/sent: loading waypoints are
+                        # captured as polls but never visited states. A static
+                        # skeleton is stable too - the quiet window must exceed
+                        # the load dwell and/or the gradient gate must reject
+                        # it (Round-2 post-mortem, measured gradients in
+                        # framediff.content_gradient).
+                        _quiet_needed = SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s
+                        _waited = 0.0
+                        _quiet = 0.0
+                        _last_fp = None
+                        while _waited < settle_until_stable_s:
+                            _step = min(SETTLE_POLL_S, settle_until_stable_s - _waited)
+                            time.sleep(_step)
+                            _waited += _step
+                            png = capture()
+                            _fp = frame_fingerprint(png)
+                            _frac = (frame_change_fraction(_last_fp, _fp)
+                                     if _last_fp is not None and _fp is not None else None)
+                            if _frac is not None and _frac <= FRAME_UNCHANGED_THRESHOLD:
+                                _quiet += _step
+                            else:
+                                _quiet = 0.0
+                            _last_fp = _fp
+                            if _quiet >= _quiet_needed:
+                                if settle_min_gradient is None:
+                                    break
+                                _grad = content_gradient(png)
+                                if _grad is None or _grad >= settle_min_gradient:
+                                    break
+                    else:
+                        time.sleep(SETTLE_S if settle_s is None else settle_s)
+                        png = capture()
                     sent_frame = True
                     record({"turn": n, "kind": "frame", "path": str(png)})
                 results.append((obs, png))

@@ -238,6 +238,9 @@ def _run(args: argparse.Namespace) -> int:
             traversal_prompt=getattr(args, "traversal_prompt", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
+            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
+            settle_quiet_s=getattr(args, "settle_quiet_s", None),
+            settle_min_gradient=getattr(args, "settle_min_gradient", None),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -306,6 +309,9 @@ def _voice(args: argparse.Namespace) -> int:
             traversal_prompt=getattr(args, "traversal_prompt", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
+            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
+            settle_quiet_s=getattr(args, "settle_quiet_s", None),
+            settle_min_gradient=getattr(args, "settle_min_gradient", None),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -428,6 +434,9 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
     p.add_argument("--cycle-memory", action="store_true", help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (REPEAT-EXP-2 ablation)")
     p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; REPEAT-EXP-2 ablation)")
+    p.add_argument("--settle-until-stable-s", type=float, default=None, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (REPEAT-EXP-2 Round-2 ablation)")
+    p.add_argument("--settle-quiet-s", type=float, default=None, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
+    p.add_argument("--settle-min-gradient", type=float, default=None, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling)")
 
 
 def main(argv: list[str] | None = None) -> int:

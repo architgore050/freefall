@@ -51,6 +51,38 @@ def frame_fingerprint(png: Path) -> FrameFingerprint | None:
         return None
 
 
+def content_gradient(png: Path) -> float | None:
+    """Mean absolute neighbour difference of the grayscale frame resized to
+    320x200 - a cheap loaded-vs-loading signal (REPEAT-EXP-2 Round 2):
+    skeleton/spinner frames are large flat areas (low gradient), settled
+    content pages are text/image-dense (higher). Measured 2026-12-26:
+    original desktop run skeleton 2.09 / spinner 1.19 / loaded >= 2.94;
+    VM guest frames skeleton 4.39 / spinner 4.08 / loaded >= 4.62 (Chrome
+    UI inflates the VM scale). None if undecodable."""
+    if Image is None:
+        return None
+    try:
+        with Image.open(png) as im:
+            small = im.convert("L").resize((320, 200))
+            w, h = small.size
+            px = small.tobytes()
+    except Exception:
+        return None
+    total = 0
+    n = 0
+    for y in range(h):
+        row = y * w
+        for x in range(w - 1):
+            total += abs(px[row + x] - px[row + x + 1])
+            n += 1
+    for y in range(h - 1):
+        row = y * w
+        for x in range(w):
+            total += abs(px[row + x] - px[row + w + x])
+            n += 1
+    return total / n if n else None
+
+
 def frame_change_fraction(
     a: FrameFingerprint | None, b: FrameFingerprint | None
 ) -> float | None:
