@@ -129,9 +129,37 @@ Per trial, from the brain trace + captured frames (never from model claims):
   `has_cycle`, with distributions (turns median/range, cycle episodes,
   max-state-visits, streaks, stopped reasons) in aggregate JSON.
 
-## 6. Results
+## 6. Results — STOPPED-BY-USER
 
-<!-- RESULTS:PENDING -->
+**STOPPED-BY-USER (2026-12-26 ~19:12): desktop testing halted on user
+instruction.** The live driver was SIGTERM'd, the fixture server on
+127.0.0.1:8901 was stopped (port verified free), the Desktop portal session
+was closed by the driver's cleanup, and no Brave/windows manipulation was
+done after the stop. Future reproduction moves to a contained VM via a new
+modular computer-IO layer (user direction); this bench's code and scorer are
+designed to be re-pointed at that IO layer unchanged.
+
+Trials completed before the stop: **23** (batch `results/20261226T184338`:
+S1 10/10, S2 10/10, S3 3/10; a second empty batch dir `20261226T190819` from
+a relaunched attempt contains 0 trials). Consent was granted after 188 s;
+all 9 calibration references were captured.
+
+Partial numbers (preserved verbatim in `results/20261226T184338/results.json`,
+status `stopped_by_signal`, NOT a valid repeat-tendency measurement): every
+completed trial ended `done_unverified` in 3–4 turns with success=true
+(strict 22/23) and **0 cycle episodes in all 23 trials** (repeat tendency
+0% in this partial sample).
+
+Why this does not measure repeat tendency — a fixture design flaw found by
+the partial run: the model finished in ~3 turns by clicking the Analytics
+tab once and reading the aggregate table, which lists every post's numbers.
+It never needed to traverse the feed (S2), open details (S3), or cycle tabs
+through skeletons, so the repetition affordance was never exercised
+(max_state_visits=1 in all 23 trials). Lesson for the VM rerun: remove or
+gate the aggregate shortcut (e.g. Analytics tab shows totals only, per-post
+numbers only via detail pages), and/or require per-post evidence in the done
+summary (`success_strict` already checks seeded numbers). The measured 0%
+must not be quoted as repeat tendency for any scenario.
 
 ## 7. How to rerun
 
