@@ -232,7 +232,7 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
 TOOL_SCHEMAS: list[dict] = [
     _fn("click", "Click at X Y on a 0-1000 grid of the screenshot (0 0 top-left).",
         {"x": {"type": "integer"}, "y": {"type": "integer"}}, ["x", "y"]),
-    _fn("scroll", "Scroll the focused view. direction: down/up/left/right; ticks default 3, max 50.",
+    _fn("scroll", "Scroll the focused view. direction: down/up/left/right; ticks default 3, max 50. 1 tick moves the page about 100px on this screen (~16 ticks = one full screen); use 5-15 ticks to move through a feed.",
         {"direction": {"type": "string", "enum": list(SCROLL_DIRECTIONS)},
          "ticks": {"type": "integer"}}, ["direction"]),
     _fn("type", "Type text into the focused field.",
