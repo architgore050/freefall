@@ -3,6 +3,7 @@
     freefall run --text "open the calculator and compute 2+2"
     freefall run --text "describe the screen" --observe
     freefall run --text "open the calculator and compute 2+2" --live
+    freefall run --text "..." --computer vm   # contained OSWorld VM (implies live VM control)
     freefall voice --live        # push-to-talk: Enter records, Enter stops
 """
 
@@ -19,6 +20,7 @@ from pathlib import Path
 from . import brain, desktop, evalharness, observe, provider, voice
 from .commands import tool_schemas
 from .portal import PortalError
+from .computer import HostComputer, VmComputer
 from .dryrun import DryRun
 from .live import Live
 from .model_log import ModelLog
@@ -95,13 +97,20 @@ class _Session:
         self.base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
         stamp = time.strftime("%Y%m%dT%H%M%S")
         self.trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
+        self.trace.parent.mkdir(parents=True, exist_ok=True)  # brain trace needs it; DryRun did this in dry mode
         frames = Path("runs") / "frames" / stamp
-        counter = {"n": 0}
         self.model_log = ModelLog(run_id=stamp)
+        # Computer I/O backend (computer.py): host (default) = this desktop
+        # via portals; vm = contained OSWorld VM and implies live control
+        # regardless of --live. Missing attr (programmatic callers/tests
+        # building a bare Namespace) defaults to host, as before.
+        self.computer_kind = getattr(args, "computer", "host") or "host"
+        self.is_vm = self.computer_kind == "vm"
+        self.live_effective = bool(getattr(args, "live", False) or self.is_vm)
+        self.computer = VmComputer(frames) if self.is_vm else HostComputer(frames)
 
         def capture() -> Path:
-            counter["n"] += 1
-            png = observe.capture(frames / f"f{counter['n']:04d}.png")
+            png = self.computer.capture()
             self.model_log.note_capture(png)
             print(f"frame: {png} ({'x'.join(map(str, observe.screen_size(png)))})")
             return png
@@ -133,17 +142,20 @@ class _Session:
         self.summarize = _summarizer(self.base_url, args.model, args.timeout, self.model_log)
 
         self.desk: desktop.Desktop | None = None
-        if args.live:
-            self.desk = desktop.Desktop()
+        if self.live_effective:
+            # host+--live: HostComputer.open() is the old branch verbatim
+            # (Desktop open, display_size, screen line, Live executor).
+            # vm: VmComputer.open() boots the VM (no --live needed).
             try:
-                self.desk.open()
+                self.computer.open()
             except PortalError:
-                self.desk.close()
+                self.computer.close()
                 raise
-            size = observe.display_size()
-            print(f"screen: {size[0]}x{size[1]}")
-            self.executor: DryRun | Live = Live(self.desk, size)
+            self.desk = getattr(self.computer, "desktop", None)
+            self.executor = self.computer
         else:
+            # Dry-run (host, no --live): unchanged DryRun executor path;
+            # the HostComputer exists for capture (--observe) only.
             self.executor = DryRun(self.trace)
 
     def execute(self, cmd) -> str:
@@ -163,17 +175,19 @@ class _Session:
         return obs
 
     def banner(self) -> None:
-        mode = "live" if self.args.live else "dry-run"
+        mode = "vm" if self.is_vm else ("live" if getattr(self.args, "live", False) else "dry-run")
         print(
             f"freefall: {self.base_url} model={self.args.model} max_turns={self.args.max_turns} "
             f"max_wall_time={getattr(self.args, 'max_wall_time', 600.0)} "
-            f"max_tokens={self.args.max_tokens} thinking={self.args.thinking} mode={mode} observe={self.args.observe}"
+            f"max_tokens={self.args.max_tokens} thinking={self.args.thinking} mode={mode} observe={getattr(self.args, 'observe', False)}"
         )
         print(f"trace: {self.trace}")
         print(f"model io: {self.model_log.path}")
 
     def close(self) -> None:
-        if self.desk is not None:
+        if getattr(self, "computer", None) is not None:
+            self.computer.close()
+        elif self.desk is not None:
             self.desk.close()
 
 
@@ -183,13 +197,16 @@ def _run(args: argparse.Namespace) -> int:
     except PortalError as exc:
         print(f"freefall: portal error: {exc}", file=sys.stderr)
         return 1
+    except (RuntimeError, OSError, ImportError) as exc:  # e.g. VM boot/docker/deps unavailable
+        print(f"freefall: computer error: {exc} (VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
+        return 1
 
     session.banner()
     # HI-20: one-line session-start record in the model-io dir, written at
     # run entry so even a first-call failure is diagnosable from artifacts.
     session.model_log.session_start(
         task_sha256=hashlib.sha256(args.text.encode()).hexdigest(),
-        mode="live" if args.live else "dry-run",
+        mode="vm" if session.is_vm else ("live" if args.live else "dry-run"),
         model=args.model,
         base_url=session.base_url,
         max_turns=args.max_turns,
@@ -198,6 +215,7 @@ def _run(args: argparse.Namespace) -> int:
         thinking=args.thinking,
         observe=args.observe,
         trace=str(session.trace),
+        **({"computer": "vm"} if session.is_vm else {}),
     )
     try:
         result = brain.run(
@@ -206,9 +224,9 @@ def _run(args: argparse.Namespace) -> int:
             session.execute,
             max_turns=args.max_turns,
             trace_path=session.trace,
-            capture=session.capture if (args.live or args.observe) else None,
+            capture=session.capture if (session.live_effective or args.observe) else None,
             # HI-16: initial_frame omitted (None) - default-on with capture.
-            live=args.live,
+            live=session.live_effective,
             max_wall_time_s=args.max_wall_time,
             compact_threshold_tokens=args.compact_threshold_tokens,
             context_tokens=args.context_tokens,
@@ -224,7 +242,7 @@ def _run(args: argparse.Namespace) -> int:
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
         return 1
-    except (PortalError, observe.CaptureError) as exc:
+    except (PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -250,6 +268,9 @@ def _voice(args: argparse.Namespace) -> int:
     except PortalError as exc:
         print(f"freefall: portal error: {exc}", file=sys.stderr)
         return 1
+    except (RuntimeError, OSError, ImportError) as exc:  # e.g. VM boot/docker/deps unavailable
+        print(f"freefall: computer error: {exc} (VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
+        return 1
 
     session.banner()
     session.model_log.session_start(
@@ -262,6 +283,7 @@ def _voice(args: argparse.Namespace) -> int:
         thinking=args.thinking,
         observe=args.observe,
         trace=str(session.trace),
+        **({"computer": "vm"} if session.is_vm else {}),
     )
     try:
         return voice.voice_loop(
@@ -271,9 +293,9 @@ def _voice(args: argparse.Namespace) -> int:
             speak=voice.TTS().speak,
             chat=session.chat,
             execute=session.execute,
-            capture=session.capture if (args.live or args.observe) else None,
+            capture=session.capture if (session.live_effective or args.observe) else None,
             # HI-16: initial_frame omitted - default-on with capture.
-            live=args.live,
+            live=session.live_effective,
             max_turns=args.max_turns,
             trace_path=session.trace,
             max_wall_time_s=args.max_wall_time,
@@ -285,7 +307,7 @@ def _voice(args: argparse.Namespace) -> int:
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
         )
-    except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
+    except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -395,7 +417,8 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")
-    p.add_argument("--live", action="store_true", help="execute commands on the real desktop (default: dry run)")
+    p.add_argument("--live", action="store_true", help="execute commands on the real desktop (host computer only; --computer vm always controls the VM) (default: dry run)")
+    p.add_argument("--computer", choices=("host", "vm"), default="host", help="desktop I/O backend (default host): host = this desktop via portals (with --live); vm = contained OSWorld VM (docker) -- implies live VM control regardless of --live, for safe error reproduction/testing")
     p.add_argument("--observe", action="store_true", help="capture the screen and send it with the task")
     p.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call (default off; on=xhigh)")
     p.add_argument("--temperature", type=float, default=0.2, help="sampling temperature sent with every call (default 0.2; REPEAT-EXP-2 ablation)")
