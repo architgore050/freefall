@@ -116,6 +116,24 @@ def test_changed_frame_resets_the_unchanged_streak(tmp_path: Path, monkeypatch):
     assert result.stopped == "budget"  # never 3 unchanged in a row
 
 
+def test_effective_scroll_resets_no_progress_streaks(tmp_path: Path, monkeypatch):
+    # 2026-12-26: repeated identical scrolls that visibly move the screen
+    # ARE progress (long-page traversal) — the breaker must not stop them.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = [
+        write_png(tmp_path / f"s{i}.png", color=(0, 0, 0) if i % 2 == 0 else (255, 255, 255))
+        for i in range(8)
+    ]
+    it = iter(frames)
+    result = brain.run(
+        "read the page", lambda m: "scroll down 3", lambda cmd: "executed",
+        max_turns=6, capture=lambda: next(it), trace_path=tmp_path / "t.jsonl",
+        initial_frame=False,
+    )
+    assert result.stopped == "budget"  # 6 scrolls ran; no no_progress stop
+    assert len(result.turns) == 6
+
+
 def test_warn_on_second_identical_command_turn(tmp_path: Path):
     seen = []
 

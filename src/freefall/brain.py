@@ -586,9 +586,26 @@ def run(
 
             if no_progress_limit and not refused_done:
                 last_png = next((png for _, png in reversed(results) if png is not None), None)
-                if any(c.ok and c.verb == "wait" for c in commands):
-                    # HI-01: waits reset, not feed, both streaks; the fresh
-                    # frame (if any) becomes the new unchanged-frame baseline.
+                # Precompute this turn's frame change once: both the
+                # scroll-progress exemption below and the streak logic use it.
+                _fp_now = frame_fingerprint(last_png) if last_png is not None else None
+                _digest_now = frame_digest(last_png) if last_png is not None else None
+                _change_now: float | None = None
+                if _fp_now is not None and prev_frame_fp is not None:
+                    _change_now = frame_change_fraction(prev_frame_fp, _fp_now)
+                elif _fp_now is None and prev_frame_fp is None and _digest_now is not None and prev_frame_digest is not None:
+                    _change_now = 0.0 if _digest_now == prev_frame_digest else 1.0
+                _scroll_progressed = (
+                    bool(commands)
+                    and all(c.verb == "scroll" for c in commands if c.ok)
+                    and any(c.ok and c.verb == "scroll" for c in commands)
+                    and _change_now is not None
+                    and _change_now > FRAME_UNCHANGED_THRESHOLD
+                )
+                if any(c.ok and c.verb == "wait" for c in commands) or _scroll_progressed:
+                    # HI-01 waits — and (2026-12-26) scrolls that visibly
+                    # moved the screen — reset, not feed, both streaks:
+                    # repeating scroll down a long page IS progress.
                     same_cmd_streak = 0
                     same_frame_streak = 0
                     prev_cmd_key = None
