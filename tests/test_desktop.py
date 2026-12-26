@@ -22,6 +22,20 @@ def test_key_single():
     assert key_events("return") == [(0xFF0D, 1), (0xFF0D, 0)]
 
 
+def test_hold_alt_multi_tab_chord_holds_modifier_across_taps():
+    # alt+tab+tab: Alt held down across two Tab taps (window switcher walk
+    # to the third window) — events: alt down, tab taps pressed/released,
+    # alt released LAST.
+    alt, tab = 0xFFE9, 0xFF09
+    assert key_events("alt+tab+tab") == [
+        (alt, 1), (tab, 1), (tab, 1), (tab, 0), (tab, 0), (alt, 0),
+    ]
+
+
+def test_super_tap_is_press_and_release():
+    assert key_events("super") == [(0xFFEB, 1), (0xFFEB, 0)]
+
+
 def test_char_events_plain():
     assert char_events("2") == [(ord("2"), 1), (ord("2"), 0)]
 

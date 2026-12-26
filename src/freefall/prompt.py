@@ -21,8 +21,12 @@ Rules:
 - Work step by step. Send a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
-  switch to an already-open window use `press alt+tab`, or `press super`
-  for the Activities overview then click the window tile, or click the
+  switch to an already-open window: `press alt+tab` toggles ONLY the two
+  most recent windows (repeating it just bounces between them). To reach
+  an older window, `press super` opens the Activities overview showing
+  every window as a tile — click the target tile — or hold Alt while
+  tapping Tab repeatedly (`press alt+tab+tab`, add `+tab` per extra
+  window). Or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
 - Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
@@ -59,8 +63,12 @@ Rules:
 - Work step by step. Send one or a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
-  switch to an already-open window use `press alt+tab`, or `press super`
-  for the Activities overview then click the window tile, or click the
+  switch to an already-open window: `press alt+tab` toggles ONLY the two
+  most recent windows (repeating it just bounces between them). To reach
+  an older window, `press super` opens the Activities overview showing
+  every window as a tile — click the target tile — or hold Alt while
+  tapping Tab repeatedly (`press alt+tab+tab`, add `+tab` per extra
+  window). Or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
 - Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
@@ -98,8 +106,12 @@ Rules:
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
-  switch to an already-open window use press alt+tab, or press super
-  for the Activities overview then click the window tile, or click the
+  switch to an already-open window: press alt+tab toggles ONLY the two
+  most recent windows (repeating it just bounces between them). To reach
+  an older window, press super opens the Activities overview showing
+  every window as a tile — click the target tile — or hold Alt while
+  tapping Tab repeatedly (press alt+tab+tab, add +tab per extra
+  window). Or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
 - Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
@@ -123,8 +135,12 @@ Rules:
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
-  switch to an already-open window use press alt+tab, or press super
-  for the Activities overview then click the window tile, or click the
+  switch to an already-open window: press alt+tab toggles ONLY the two
+  most recent windows (repeating it just bounces between them). To reach
+  an older window, press super opens the Activities overview showing
+  every window as a tile — click the target tile — or hold Alt while
+  tapping Tab repeatedly (press alt+tab+tab, add +tab per extra
+  window). Or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
 - Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
