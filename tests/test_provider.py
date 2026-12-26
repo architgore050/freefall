@@ -131,6 +131,23 @@ def test_thinking_mode_is_sent_explicitly(monkeypatch):
     assert len(bodies) == 3  # the invalid mode never reached the wire
 
 
+def test_sampling_params_sent_only_when_set(monkeypatch):
+    import json
+
+    bodies = []
+
+    def fake_post(url, body, timeout_s):
+        bodies.append(json.loads(body))
+        return _raw("ok")
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5, temperature=0.0)
+    assert bodies[-1]["temperature"] == 0.0
+    assert "top_p" not in bodies[-1] and "top_k" not in bodies[-1]
+    provider.chat("http://x/v1", "m", [], max_tokens=10, timeout_s=5, temperature=0.7, top_p=0.9, top_k=40)
+    assert bodies[-1]["temperature"] == 0.7 and bodies[-1]["top_p"] == 0.9 and bodies[-1]["top_k"] == 40
+
+
 def test_cli_default_timeout_is_600s(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FREEFALL_MODEL_LOG_DIR", str(tmp_path / "model-io"))

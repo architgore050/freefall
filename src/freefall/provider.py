@@ -106,6 +106,8 @@ def chat(
     thinking: str = "off",
     tools: list[dict] | None = None,
     on_usage=None,
+    top_p: float | None = None,
+    top_k: int | None = None,
 ) -> str | dict:
     """Send the conversation and return the assistant text.
 
@@ -136,6 +138,12 @@ def chat(
         # request-level only: the served template reads enable_thinking
         "chat_template_kwargs": _thinking_kwargs(thinking),
     }
+    # Sampling ablation (REPEAT-EXP-2): sent only when set, so the default
+    # wire format is unchanged; the model-io log records them verbatim.
+    if top_p is not None:
+        payload["top_p"] = top_p
+    if top_k is not None:
+        payload["top_k"] = top_k
     if tools:
         payload["tools"] = tools
         payload["tool_choice"] = "auto"

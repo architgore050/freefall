@@ -71,6 +71,9 @@ class _Session:
                 model_log=self.model_log,
                 turn=calls["n"],
                 thinking=args.thinking,
+                temperature=getattr(args, "temperature", 0.2),
+                top_p=getattr(args, "top_p", None),
+                top_k=getattr(args, "top_k", None),
                 tools=tool_schemas() if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
             )
@@ -257,6 +260,9 @@ def _evalharness(args: argparse.Namespace) -> int:
                 model_log=model_log,
                 turn=calls["n"],
                 thinking=args.thinking,
+                temperature=getattr(args, "temperature", 0.2),
+                top_p=getattr(args, "top_p", None),
+                top_k=getattr(args, "top_k", None),
                 tools=tool_schemas(tool_state["allowed"]) if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
             )
@@ -331,6 +337,9 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--live", action="store_true", help="execute commands on the real desktop (default: dry run)")
     p.add_argument("--observe", action="store_true", help="capture the screen and send it with the task")
     p.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call (default off; on=xhigh)")
+    p.add_argument("--temperature", type=float, default=0.2, help="sampling temperature sent with every call (default 0.2; REPEAT-EXP-2 ablation)")
+    p.add_argument("--top-p", type=float, default=None, help="nucleus top_p; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
+    p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
 
 
@@ -357,6 +366,9 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     eval_cmd.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call and recorded per row (default off; on=xhigh)")
+    eval_cmd.add_argument("--temperature", type=float, default=0.2, help="sampling temperature (default 0.2)")
+    eval_cmd.add_argument("--top-p", type=float, default=None, help="top_p; omitted unless set")
+    eval_cmd.add_argument("--top-k", type=int, default=None, help="top_k; omitted unless set")
     eval_cmd.add_argument("--tools", action="store_true", help="JSON tool calling instead of text grammar (--live only; mock unaffected)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
