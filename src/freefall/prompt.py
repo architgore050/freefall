@@ -25,6 +25,7 @@ Rules:
   for the Activities overview then click the window tile, or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
+- Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.
 - Never claim something happened that no command did. `done` is only for a \
@@ -62,6 +63,7 @@ Rules:
   for the Activities overview then click the window tile, or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
+- Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.
@@ -100,6 +102,7 @@ Rules:
   for the Activities overview then click the window tile, or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
+- Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with the press tool, never type a key's name as text.
 - Never claim something happened that no tool call did.
@@ -124,6 +127,7 @@ Rules:
   for the Activities overview then click the window tile, or click the
   app's dock icon (hover the bottom screen edge to reveal the dock). Check
   the latest frame to confirm the right window is focused before acting.
+- Switch workspaces with `press ctrl+alt+left` / `press ctrl+alt+right` (or `press super+pagedown` / `press super+pageup`; `press super+1` to `super+9` jumps to a specific workspace). Screenshots always show your CURRENT workspace — after switching, look again to confirm where you are before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with the press tool, never type a key's name as text.
 - Never claim something happened that no tool call did.
