@@ -478,6 +478,9 @@ def test_compaction_bounds_history_and_is_traced(tmp_path: Path):
     assert sizes[-1] <= 7 and max(sizes) <= 7
     trace = (tmp_path / "t.jsonl").read_text()
     assert '"kind": "compact"' in trace
+    # No summarize callable supplied: v1 drop fallback, honestly traced.
+    compact_lines = [ln for ln in trace.splitlines() if '"kind": "compact"' in ln]
+    assert any('"note": "summary_failed_fallback_drop"' in ln for ln in compact_lines)
 
 
 def test_compaction_disabled_at_zero(tmp_path: Path):
@@ -515,7 +518,81 @@ def _usage_chat(calls: list[dict], replies: list[str]):
     return chat
 
 
-def test_compaction_on_actual_usage_fires_before_overflow_and_drops_images_first(tmp_path: Path):
+def _image_count(messages) -> int:
+    return sum(
+        1 for m in messages if isinstance(m.get("content"), list)
+        for p in m["content"] if isinstance(p, dict) and p.get("type") == "image_url"
+    )
+
+
+def _text_of(messages) -> str:
+    parts = []
+    for m in messages:
+        c = m.get("content", "")
+        if isinstance(c, str):
+            parts.append(c)
+        elif isinstance(c, list):
+            parts.extend(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    return "\n".join(parts)
+
+
+def test_compaction_on_actual_usage_summarizes_then_drops_before_removing_frames(tmp_path: Path):
+    import copy
+
+    frames = [
+        write_png(tmp_path / f"f{i}.png", color=(i * 37 % 256, 60, 60), pokes=((10, 10),) if i % 2 else ((200, 200),))
+        for i in range(30)
+    ]
+    frames_iter = iter(frames)
+    calls: list[dict] = []
+    seen_histories: list[list[dict]] = []
+    segments: list[list[dict]] = []
+    replies = ["press return" if i % 2 else "press tab" for i in range(20)] + ['done "finished"']
+    base_chat = _usage_chat(calls, replies)
+
+    def chat(messages, on_usage=None):
+        seen_histories.append(copy.deepcopy(messages))
+        return base_chat(messages, on_usage=on_usage)
+
+    def summarize(segment):
+        segments.append(copy.deepcopy(segment))
+        return "FEED FACT: analytics panel showed 42 visits; scrolled past three posts."
+
+    _, execute = recorder()
+    result = brain.run(
+        "long framed task", chat, execute, max_turns=30,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
+        # Threshold far above the budget: only last_prompt + margin vs the
+        # hard context budget may trigger, exactly the overflow-prevention path.
+        compact_threshold_tokens=100_000, compact_keep_turns=3, context_tokens=20_000,
+        summarize=summarize,
+    )
+    assert result.summary == "finished"
+    # No request ever exceeded the hard budget the server would enforce.
+    assert calls and max(c["prompt"] for c in calls) <= 20_000
+    # The summarizer saw the dropped segment WITH its frames, before any drop.
+    assert segments and all(_image_count(s) > 0 for s in segments)
+    # The first history carrying the marker: summary present, dropped frames
+    # gone, kept tail's frames still there.
+    marker_idx = next(
+        i for i, h in enumerate(seen_histories)
+        if "[context compacted: summary of" in _text_of(h)
+    )
+    assert "FEED FACT" in _text_of(seen_histories[marker_idx])
+    assert _image_count(seen_histories[marker_idx]) < _image_count(seen_histories[marker_idx - 1])
+    assert _image_count(seen_histories[marker_idx]) >= 3  # last K turns verbatim
+    trace = (tmp_path / "t.jsonl").read_text()
+    compacts = [ln for ln in trace.splitlines() if '"kind": "compact"' in ln]
+    assert compacts, "actual-usage compaction never fired"
+    summarized = [ln for ln in compacts if '"tier": "summarize_then_drop"' in ln]
+    assert summarized, compacts
+    first = summarized[0]
+    assert '"prompt_tokens_before":' in first and '"prompt_tokens_before": null' not in first
+    assert '"segment_images_summarized":' in first and '"segment_images_summarized": 0' not in first
+    assert '"summarized_turns":' in first
+
+
+def test_compaction_summary_failure_falls_back_to_v1_drop(tmp_path: Path):
     frames = [
         write_png(tmp_path / f"f{i}.png", color=(i * 37 % 256, 60, 60), pokes=((10, 10),) if i % 2 else ((200, 200),))
         for i in range(30)
@@ -523,24 +600,45 @@ def test_compaction_on_actual_usage_fires_before_overflow_and_drops_images_first
     frames_iter = iter(frames)
     calls: list[dict] = []
     replies = ["press return" if i % 2 else "press tab" for i in range(20)] + ['done "finished"']
+
+    def summarize(segment):
+        raise RuntimeError("summarizer down")
+
     _, execute = recorder()
     result = brain.run(
         "long framed task", _usage_chat(calls, replies), execute, max_turns=30,
         trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
-        # Threshold far above the budget: only last_prompt + margin vs the
-        # hard context budget may trigger, exactly the overflow-prevention path.
-        compact_threshold_tokens=100_000, compact_keep_turns=6, context_tokens=20_000,
+        compact_threshold_tokens=100_000, compact_keep_turns=3, context_tokens=20_000,
+        summarize=summarize,
     )
     assert result.summary == "finished"
-    # No request ever exceeded the hard budget the server would enforce.
     assert calls and max(c["prompt"] for c in calls) <= 20_000
     trace = (tmp_path / "t.jsonl").read_text()
     compacts = [ln for ln in trace.splitlines() if '"kind": "compact"' in ln]
-    assert compacts, "actual-usage compaction never fired"
-    first = compacts[0]
-    assert '"tier": "drop_images' in first  # tier 1 (OpenCode-style prune) first
-    assert '"prompt_tokens_before":' in first and '"prompt_tokens_before": null' not in first
-    assert '"dropped_images":' in first
+    fallback = [ln for ln in compacts if '"note": "summary_failed_fallback_drop"' in ln]
+    assert fallback, compacts
+    assert '"tier": "drop_images' in fallback[0] or '"tier": "drop_middle' in fallback[0]
+
+
+def test_compaction_extreme_overflow_drops_middle_after_summary(tmp_path: Path):
+    frames = [write_png(tmp_path / f"f{i}.png", color=(i * 37 % 256, 60, 60)) for i in range(30)]
+    frames_iter = iter(frames)
+    calls: list[dict] = []
+    replies = ["press return" if i % 2 else "press tab" for i in range(20)] + ['done "finished"']
+
+    def summarize(segment):
+        return "word " * 50_000  # summary alone blows the budget
+
+    _, execute = recorder()
+    result = brain.run(
+        "long framed task", _usage_chat(calls, replies), execute, max_turns=30,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
+        compact_threshold_tokens=100_000, compact_keep_turns=3, context_tokens=20_000,
+        summarize=summarize,
+    )
+    assert result.stopped == "context"
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"tier": "summarize_then_drop+drop_middle"' in trace
 
 
 def test_compaction_on_actual_usage_disabled_at_zero(tmp_path: Path):
@@ -549,12 +647,19 @@ def test_compaction_on_actual_usage_disabled_at_zero(tmp_path: Path):
     calls: list[dict] = []
     replies = ["press return" if i % 2 else "press tab" for i in range(9)] + ['done "finished"']
     _, execute = recorder()
+    summarized_segments: list[list[dict]] = []
+
+    def summarize(segment):
+        summarized_segments.append(segment)
+        return "must never be used"
+
     brain.run(
         "long framed task", _usage_chat(calls, replies), execute, max_turns=10,
         trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
-        compact_threshold_tokens=0, context_tokens=20_000,
+        compact_threshold_tokens=0, context_tokens=20_000, summarize=summarize,
     )
     assert max(c["prompt"] for c in calls) > 20_000  # really would have overflowed
+    assert summarized_segments == []  # disabled at 0: summarizer never called
     assert '"kind": "compact"' not in (tmp_path / "t.jsonl").read_text()
 
 

@@ -393,6 +393,7 @@ def run_task(
     capture=None,
     thinking: str = "off",
     tool_state: dict | None = None,
+    summarize=None,
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
@@ -442,6 +443,7 @@ def run_task(
                 system_prompt=system,
                 allowed_verbs=TOOLSETS[ablation.toolset],
                 answer_allowed=task.answer_allowed,
+                summarize=summarize,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
@@ -487,6 +489,7 @@ def run_all(
     capture_factory=None,
     thinking: str = "off",
     tool_state: dict | None = None,
+    summarize=None,
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -504,6 +507,7 @@ def run_all(
                     capture=capture,
                     thinking=thinking,
                     tool_state=tool_state,
+                    summarize=summarize,
                 )
             )
     return rows
