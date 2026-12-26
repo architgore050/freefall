@@ -120,7 +120,7 @@ def test_open_exact_desktop_id_case_insensitive_reports_resolved_id(tmp_path, mo
     obs = _open(executor, "BRAVE-BROWSER.desktop")
     assert calls["run"] == [["gtk-launch", "brave-browser"]]
     assert calls["popen"] == []
-    assert obs == "opened Brave Web Browser (brave-browser) [posted]"
+    assert obs == "opened NEW window Brave Web Browser (brave-browser) [posted]"
 
 
 def test_open_by_display_name_resolves_desktop_entry(tmp_path, monkeypatch):
@@ -128,7 +128,7 @@ def test_open_by_display_name_resolves_desktop_entry(tmp_path, monkeypatch):
     _entry(apps, "org.gnome.Calculator.desktop", "Calculator", "gnome-calculator")
     obs = _open(executor, "Calculator")
     assert calls["run"] == [["gtk-launch", "org.gnome.Calculator"]]
-    assert obs == "opened Calculator (org.gnome.Calculator) [posted]"
+    assert obs == "opened NEW window Calculator (org.gnome.Calculator) [posted]"
 
 
 def test_open_by_exec_basename_resolves_desktop_entry(tmp_path, monkeypatch):
@@ -142,8 +142,8 @@ def test_open_known_alias_resolves(tmp_path, monkeypatch):
     executor, apps, calls = _opener(tmp_path, monkeypatch)
     _entry(apps, "brave-browser.desktop", "Brave Web Browser", "/usr/bin/brave-browser-stable %U")
     _entry(apps, "org.gnome.Calculator.desktop", "Calculator", "gnome-calculator")
-    assert _open(executor, "brave") == "opened Brave Web Browser (brave-browser) [posted]"
-    assert _open(executor, "calculator") == "opened Calculator (org.gnome.Calculator) [posted]"
+    assert _open(executor, "brave") == "opened NEW window Brave Web Browser (brave-browser) [posted]"
+    assert _open(executor, "calculator") == "opened NEW window Calculator (org.gnome.Calculator) [posted]"
     assert calls["run"] == [["gtk-launch", "brave-browser"], ["gtk-launch", "org.gnome.Calculator"]]
     assert calls["popen"] == []
 
@@ -154,7 +154,7 @@ def test_open_path_binary_fallback(tmp_path, monkeypatch):
     obs = _open(executor, "mytool")
     assert calls["popen"] == [["/usr/bin/mytool"]]
     assert calls["run"] == []
-    assert obs == "opened mytool (/usr/bin/mytool) [posted]"
+    assert obs == "opened NEW window mytool (/usr/bin/mytool) [posted]"
 
 
 def test_open_path_binary_lowercase_retry(tmp_path, monkeypatch):

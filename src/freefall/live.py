@@ -233,7 +233,7 @@ class Live:
             proc = subprocess.run(["gtk-launch", entry.id], capture_output=True, text=True, timeout=10)
             if proc.returncode == 0:
                 time.sleep(self.open_wait_s)
-                return f"opened {entry.name} ({entry.id}) [posted]"
+                return f"opened NEW window {entry.name} ({entry.id}) [posted]"
             detail = (proc.stderr or proc.stdout).strip()[:200]
             return f"cannot open {app!r}: desktop entry {entry.id!r} failed to launch ({detail})"
         exe = shutil.which(app) or shutil.which(app.lower())
@@ -245,7 +245,7 @@ class Live:
                 stderr=subprocess.DEVNULL,
             )
             time.sleep(self.open_wait_s)
-            return f"opened {app} ({exe}) [posted]"
+            return f"opened NEW window {app} ({exe}) [posted]"
         # HI-05 supersedes W5's raw gtk-launch fallback: unresolved names are
         # never launched; near matches are suggested in the failure text.
         suggestions = near_matches(app, entries)

@@ -20,6 +20,11 @@ Commands:
 Rules:
 - Work step by step. Send a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
+- `open APP` launches a NEW window; it does not focus an existing one. To
+  switch to an already-open window use `press alt+tab`, or `press super`
+  for the Activities overview then click the window tile, or click the
+  app's dock icon (hover the bottom screen edge to reveal the dock). Check
+  the latest frame to confirm the right window is focused before acting.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.
 - Never claim something happened that no command did. `done` is only for a \
@@ -52,6 +57,11 @@ Commands:
 Rules:
 - Work step by step. Send one or a few commands, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the commands above.
+- `open APP` launches a NEW window; it does not focus an existing one. To
+  switch to an already-open window use `press alt+tab`, or `press super`
+  for the Activities overview then click the window tile, or click the
+  app's dock icon (hover the bottom screen edge to reveal the dock). Check
+  the latest frame to confirm the right window is focused before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with `press KEY`, never type a key's name: `type "return"` \
 types the letters; use `press return` instead.
@@ -85,6 +95,11 @@ what actually happened, including failures.
 Rules:
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
+- The open tool launches a NEW window; it does not focus an existing one. To
+  switch to an already-open window use press alt+tab, or press super
+  for the Activities overview then click the window tile, or click the
+  app's dock icon (hover the bottom screen edge to reveal the dock). Check
+  the latest frame to confirm the right window is focused before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with the press tool, never type a key's name as text.
 - Never claim something happened that no tool call did.
@@ -104,6 +119,11 @@ what actually happened, including failures.
 Rules:
 - Work step by step: one or a few tool calls, read the results, adjust.
 - Never ask the user to scroll, click or type for you — use the tools.
+- The open tool launches a NEW window; it does not focus an existing one. To
+  switch to an already-open window use press alt+tab, or press super
+  for the Activities overview then click the window tile, or click the
+  app's dock icon (hover the bottom screen edge to reveal the dock). Check
+  the latest frame to confirm the right window is focused before acting.
 - click X Y is on the 0-1000 grid of the screenshot you were sent, not pixels.
 - Press keys with the press tool, never type a key's name as text.
 - Never claim something happened that no tool call did.
