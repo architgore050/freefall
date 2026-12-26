@@ -862,6 +862,68 @@ def test_traversal_prompt_appends_rules_only_when_set(tmp_path: Path):
     assert '"traversal_prompt": true' in (tmp_path / "t2.jsonl").read_text()
 
 
+def test_cycle_memory_flags_nonconsecutive_frame_revisit(tmp_path: Path, monkeypatch):
+    # REPEAT-EXP-2: A -> B -> A. Turn 3 revisits turn 1 (lag 2): the
+    # consecutive-command/unchanged-frame breakers cannot see this shape.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = [
+        write_png(tmp_path / "a1.png", color=(0, 0, 0)),
+        write_png(tmp_path / "b.png", color=(255, 255, 255)),
+        write_png(tmp_path / "a2.png", color=(0, 0, 0)),
+    ]
+    it = iter(frames)
+    seen_msgs = []
+
+    def chat(messages):
+        seen_msgs.append([dict(m) for m in messages])
+        return [f"click {i} {i}" for i in (1, 2, 3)][len(seen_msgs) - 1] if len(seen_msgs) <= 3 else 'done "ok"'
+
+    _, execute = recorder()
+    result = brain.run(
+        "loop", chat, execute, max_turns=5, trace_path=tmp_path / "t.jsonl",
+        capture=lambda: next(it), initial_frame=False, cycle_memory=True,
+        done_check=lambda s, t: True,
+    )
+    assert result.done
+    joined = "\n".join(str(m.get("content", "")) for m in seen_msgs[3])
+    assert "CYCLE MEMORY" in joined and "identical to the screen at turn(s) 1" in joined
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "cycle_revisit"' in trace and '"matches": [1]' in trace
+    assert '"cycle_revisits": 1' in trace
+
+
+def test_cycle_memory_off_by_default_and_consecutive_not_flagged(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    # Same frame twice in a row (lag 1): existing same-frame streak domain,
+    # never a CYCLE MEMORY revisit; and with the flag off nothing is traced.
+    frames = [
+        write_png(tmp_path / "a1.png", color=(0, 0, 0)),
+        write_png(tmp_path / "a2.png", color=(0, 0, 0)),
+        write_png(tmp_path / "b.png", color=(255, 255, 255)),
+    ]
+    for label, kwargs in (("off", {}), ("on", {"cycle_memory": True})):
+        it = iter(frames)
+        replies = iter(["click 1 1", "click 2 2", "click 3 3", 'done "ok"'])
+        _, execute = recorder()
+        brain.run(
+            "loop", lambda m: next(replies), execute, max_turns=5,
+            trace_path=tmp_path / f"t-{label}.jsonl", capture=lambda: next(it),
+            initial_frame=False, done_check=lambda s, t: True, **kwargs,
+        )
+        assert "CYCLE MEMORY" not in (tmp_path / f"t-{label}.jsonl").read_text()
+
+
+def test_settle_s_overrides_default_settle(tmp_path: Path, monkeypatch):
+    slept = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
+    replies = iter(["click 1 2", 'done "ok"'])
+    brain.run(
+        "t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
+        capture=lambda: write_png(tmp_path / "f.png"), initial_frame=False, settle_s=2.5,
+    )
+    assert slept == [2.5]
+
+
 def _trace_entries(tmp_path: Path) -> list[dict]:
     import json
 

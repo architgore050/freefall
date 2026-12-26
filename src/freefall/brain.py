@@ -329,6 +329,8 @@ def run(
     prose_budget: int = 2,
     done_check: Callable[[str, list[Turn]], bool] | None = None,
     traversal_prompt: bool = False,
+    cycle_memory: bool = False,
+    settle_s: float | None = None,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -359,6 +361,14 @@ def run(
     A turn containing an ok ``wait`` resets both streaks instead (HI-01,
     Audit A): waiting during a legit load produces unchanged frames by
     design, and repeated ``wait`` lines must not trip the breaker.
+
+    Cycle memory (REPEAT-EXP-2, ``cycle_memory=True``, off by default): a
+    post-action frame (near-)identical to a non-consecutive earlier frame
+    (framediff threshold, lag >= 2) is a state revisit - the reload-loop
+    shape the consecutive breakers cannot see. The harness feeds back
+    "CYCLE MEMORY/BREAKER: ... identical to the screen at turn(s) ..." and
+    traces ``cycle_revisit``; it never stops the run by itself. Seen-frame
+    memory lives outside ``messages`` so it survives compaction.
 
     Context compaction: when the chat function reports actual usage (it
     accepts an ``on_usage`` callback - ``provider.chat`` does - or returns
@@ -410,6 +420,8 @@ def run(
         raise ValueError(f"no_progress_limit must be >= 0, got {no_progress_limit}")
     if prose_budget < 0:
         raise ValueError(f"prose_budget must be >= 0, got {prose_budget}")
+    if settle_s is not None and settle_s < 0:
+        raise ValueError(f"settle_s must be >= 0, got {settle_s}")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -448,6 +460,12 @@ def run(
     prev_frame_fp: FrameFingerprint | None = None
     prev_frame_digest: str | None = None
     same_frame_streak = 0
+    # REPEAT-EXP-2 (--cycle-memory): every captured frame's fingerprint with
+    # its turn number (initial frame = turn 0), kept OUTSIDE `messages` so it
+    # survives context compaction. A post-action frame matching an older
+    # (non-consecutive) frame is a cycle revisit: fed back to the model.
+    seen_frames: list[tuple[int, FrameFingerprint | None, str | None]] = []
+    cycle_revisits = 0
     prose_streak = 0  # consecutive turns with no executable command (HI-15)
     pending_error: str | None = None  # latest ERROR obs no successful action has followed
     pending_error_verb: str | None = None
@@ -465,6 +483,22 @@ def run(
         usage_state["prev_prompt"] = usage_state["last_prompt"]
         usage_state["last_prompt"] = pts
         usage_state["turn_prompt"] = pts
+
+    def _cycle_matches(turn_n: int, fp, digest) -> list[int]:
+        """Earlier (non-consecutive, lag >= 2) turns whose frame is
+        (near-)identical to this one: framediff threshold on fingerprints,
+        byte-digest equality only as the undecodable-frame fallback."""
+        matches: list[int] = []
+        for seen_turn, seen_fp, seen_digest in seen_frames:
+            if seen_turn >= turn_n - 1:
+                continue
+            if fp is not None and seen_fp is not None:
+                frac = frame_change_fraction(seen_fp, fp)
+                if frac is not None and frac <= FRAME_UNCHANGED_THRESHOLD:
+                    matches.append(seen_turn)
+            elif digest is not None and seen_digest is not None and digest == seen_digest:
+                matches.append(seen_turn)
+        return matches
 
     try:
         _chat_params = inspect.signature(chat).parameters
@@ -517,6 +551,8 @@ def run(
                 "summarize": summarize is not None,
                 "allowed_verbs": list(allowed_verbs) if allowed_verbs is not None else None,
                 "traversal_prompt": traversal_prompt,
+                "cycle_memory": cycle_memory,
+                "settle_s": SETTLE_S if settle_s is None else settle_s,
             }
         )
         if want_initial:
@@ -525,6 +561,8 @@ def run(
             sent_frame = True
             prev_frame_fp = frame_fingerprint(png)
             prev_frame_digest = frame_digest(png)
+            if cycle_memory:
+                seen_frames.append((0, prev_frame_fp, prev_frame_digest))
             record({"kind": "frame", "path": str(png), "where": "initial"})
             messages[-1] = {
                 "role": "user",
@@ -951,6 +989,8 @@ def run(
                         sent_frame = True
                         prev_frame_fp = frame_fingerprint(guard_png)
                         prev_frame_digest = frame_digest(guard_png)
+                        if cycle_memory:
+                            seen_frames.append((n, prev_frame_fp, prev_frame_digest))
                         record(
                             {"turn": n, "kind": "frame", "path": str(guard_png),
                              "where": "blind-click-guard"}
@@ -968,7 +1008,7 @@ def run(
                 png = None
                 if want_per_action and cmd.ok and cmd.verb != "say":
                     assert capture is not None  # checked above
-                    time.sleep(SETTLE_S)
+                    time.sleep(SETTLE_S if settle_s is None else settle_s)
                     png = capture()
                     sent_frame = True
                     record({"turn": n, "kind": "frame", "path": str(png)})
@@ -1078,6 +1118,37 @@ def run(
                             obs, png0 = results[-1]
                             results[-1] = (f"{obs}\n{warn}", png0)
 
+            if cycle_memory and not refused_done:
+                # REPEAT-EXP-2 cycle memory: independent of the consecutive
+                # breakers above (and of wait/scroll exemptions - a reload
+                # loop is made of waits and effective scrolls). Feedback
+                # only, never a stop: the model decides how to break out.
+                _last_png = next((png for _, png in reversed(results) if png is not None), None)
+                if _last_png is not None:
+                    _fp = frame_fingerprint(_last_png)
+                    _digest = frame_digest(_last_png)
+                    _matches = _cycle_matches(n, _fp, _digest)
+                    if _matches:
+                        cycle_revisits += 1
+                        _where = ", ".join(str(t) for t in _matches)
+                        _label = "CYCLE BREAKER" if cycle_revisits >= 3 else "CYCLE MEMORY"
+                        _feedback = (
+                            f"{_label}: harness state memory (revisit #{cycle_revisits}): "
+                            f"the screen after this action is identical to the screen at "
+                            f"turn(s) {_where}. You have been here before and are looping "
+                            "back through visited states. Do not repeat the navigation "
+                            "that brought you here: advance to the next unvisited item, "
+                            "continue in place, or finish honestly with what you have "
+                            "already collected."
+                        )
+                        turn.observations.append(_feedback)
+                        record({"turn": n, "kind": "cycle_revisit", "matches": _matches,
+                                "revisit_number": cycle_revisits, "text": _feedback})
+                        if results:
+                            _obs, _png0 = results[-1]
+                            results[-1] = (f"{_obs}\n{_feedback}", _png0)
+                    seen_frames.append((n, _fp, _digest))
+
             _append_history(results)
     except BaseException as exc:  # HI-20: terminal entry must name the failure
         error = exc
@@ -1106,6 +1177,8 @@ def run(
                     ),
                     "same_cmd_streak": same_cmd_streak,
                     "same_frame_streak": same_frame_streak,
+                    "cycle_memory": cycle_memory,
+                    "cycle_revisits": cycle_revisits,
                     "elapsed_s": round(time.monotonic() - started, 3),
                     "max_turns": max_turns,
                     "max_wall_time_s": max_wall_time_s,

@@ -218,6 +218,8 @@ def _run(args: argparse.Namespace) -> int:
             # caller (describe-screen) declares --answer-allowed.
             answer_allowed=args.answer_allowed,
             traversal_prompt=getattr(args, "traversal_prompt", False),
+            cycle_memory=getattr(args, "cycle_memory", False),
+            settle_s=getattr(args, "settle_s", None),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -280,6 +282,8 @@ def _voice(args: argparse.Namespace) -> int:
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             traversal_prompt=getattr(args, "traversal_prompt", False),
+            cycle_memory=getattr(args, "cycle_memory", False),
+            settle_s=getattr(args, "settle_s", None),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -399,6 +403,8 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
+    p.add_argument("--cycle-memory", action="store_true", help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (REPEAT-EXP-2 ablation)")
+    p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; REPEAT-EXP-2 ablation)")
 
 
 def main(argv: list[str] | None = None) -> int:
