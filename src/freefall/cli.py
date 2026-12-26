@@ -308,8 +308,8 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     # Audit F4: was a placeholder 10 (old stack ran 25-30 + 300s after being
     # cut mid-task). Product default is now 100 turns OR 600s wall-clock per
     # task, whichever ends first, plus brain.run's no-progress breaker.
-    p.add_argument("--max-turns", type=int, default=100, help="turn budget per task (default 100)")
-    p.add_argument("--max-wall-time", type=float, default=600.0, help="wall-clock cap per task in seconds, 0 disables (default 600)")
+    p.add_argument("--max-turns", type=int, default=500, help="turn budget per task (default 500)")
+    p.add_argument("--max-wall-time", type=float, default=3600.0, help="wall-clock cap per task in seconds, 0 disables (default 3600)")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")

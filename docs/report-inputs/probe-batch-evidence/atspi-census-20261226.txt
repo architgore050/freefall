@@ -1,0 +1,15 @@
+desktop=main child_count=13
+[0] app='gnome-shell' nodes=2062 named=297 usable_named=245 truncated=True roles=[('panel', 1253), ('text', 268), ('label', 227), ('button', 191), ('menu item', 44), ('toggle button', 22), ('separator', 15), ('check box', 11), ('menu', 10), ('check menu item', 10), ('slider', 5), ('application', 1)]
+[1] app='update-notifier' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[2] app='ibus-extension-gtk3' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[3] app='evolution-alarm-notify' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[4] app='xdg-desktop-portal-gtk' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[5] app='gjs' nodes=22 named=6 usable_named=4 truncated=False roles=[('panel', 10), ('filler', 6), ('icon', 2), ('label', 2), ('application', 1), ('frame', 1)]
+[6] app='Google Chrome' nodes=3 named=2 usable_named=0 truncated=False roles=[('frame', 2), ('application', 1)]
+[7] app='Brave Browser' nodes=8 named=7 usable_named=0 truncated=False roles=[('frame', 7), ('application', 1)]
+[8] app='ptyxis' nodes=49 named=5 usable_named=0 truncated=True roles=[('panel', 32), ('grouping', 14), ('frame', 2), ('application', 1)]
+[9] app='code' nodes=3 named=3 usable_named=0 truncated=False roles=[('frame', 2), ('application', 1)]
+[10] app='xdg-desktop-portal-gnome' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[11] app='mutter-x11-frames' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+[12] app='gnome-calendar' nodes=1 named=1 usable_named=0 truncated=False roles=[('application', 1)]
+elapsed_s=0.4
