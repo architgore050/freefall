@@ -18,7 +18,7 @@ from .framediff import (
     frame_change_fraction,
     frame_fingerprint,
 )
-from .prompt import SYSTEM, SYSTEM_LIVE, TRAVERSAL_RULES, build_system, task_message
+from .prompt import NUMBER_FIRST_RULES, SYSTEM, SYSTEM_LIVE, TRAVERSAL_RULES, build_system, task_message
 from .provider import image_part
 
 
@@ -342,6 +342,8 @@ def run(
     settle_until_stable_s: float | None = None,
     settle_quiet_s: float | None = None,
     settle_min_gradient: float | None = None,
+    settle_poll_s: float | None = None,
+    numbers_first_prompt: bool = False,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -439,6 +441,8 @@ def run(
         raise ValueError(f"settle_quiet_s must be >= 0, got {settle_quiet_s}")
     if settle_min_gradient is not None and settle_min_gradient < 0:
         raise ValueError(f"settle_min_gradient must be >= 0, got {settle_min_gradient}")
+    if settle_poll_s is not None and settle_poll_s <= 0:
+        raise ValueError(f"settle_poll_s must be > 0, got {settle_poll_s}")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -459,6 +463,8 @@ def run(
     )
     if traversal_prompt:
         system_text = f"{system_text}\n{TRAVERSAL_RULES}\n"
+    if numbers_first_prompt:
+        system_text = f"{system_text}\n{NUMBER_FIRST_RULES}\n"
     messages: list[dict] = [
         {"role": "system", "content": system_text},
         {"role": "user", "content": task_message(task)},
@@ -573,6 +579,8 @@ def run(
                 "settle_until_stable_s": settle_until_stable_s,
                 "settle_quiet_s": SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s,
                 "settle_min_gradient": settle_min_gradient,
+                "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
+                "numbers_first_prompt": numbers_first_prompt,
             }
         )
         if want_initial:
@@ -1040,14 +1048,25 @@ def run(
                         # it (Round-2 post-mortem, measured gradients in
                         # framediff.content_gradient).
                         _quiet_needed = SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s
+                        _poll = SETTLE_POLL_S if settle_poll_s is None else settle_poll_s
                         _waited = 0.0
                         _quiet = 0.0
                         _last_fp = None
                         while _waited < settle_until_stable_s:
-                            _step = min(SETTLE_POLL_S, settle_until_stable_s - _waited)
+                            _step = min(_poll, settle_until_stable_s - _waited)
                             time.sleep(_step)
                             _waited += _step
-                            png = capture()
+                            try:
+                                png = capture()
+                            except Exception:
+                                # Screenshot endpoints fail transiently under
+                                # rapid polling (measured in R2 screening,
+                                # OSWorldCaptureError storms): retry within
+                                # the bound instead of killing the trial; if
+                                # the bound expires first, png stays None and
+                                # the turn simply sends no frame.
+                                _quiet = 0.0
+                                continue
                             _fp = frame_fingerprint(png)
                             _frac = (frame_change_fraction(_last_fp, _fp)
                                      if _last_fp is not None and _fp is not None else None)
@@ -1065,8 +1084,9 @@ def run(
                     else:
                         time.sleep(SETTLE_S if settle_s is None else settle_s)
                         png = capture()
-                    sent_frame = True
-                    record({"turn": n, "kind": "frame", "path": str(png)})
+                    if png is not None:
+                        sent_frame = True
+                        record({"turn": n, "kind": "frame", "path": str(png)})
                 results.append((obs, png))
 
             if refused_done:

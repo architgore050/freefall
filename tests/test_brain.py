@@ -1003,6 +1003,43 @@ def test_settle_until_stable_off_keeps_single_capture(tmp_path: Path, monkeypatc
     assert captures == [1] and slept == [0.5]  # historical behaviour untouched
 
 
+def test_numbers_first_prompt_appends_rules_only_when_set(tmp_path: Path):
+    systems = []
+
+    def chat(messages):
+        systems.append(messages[0]["content"])
+        return 'done "ok"'
+
+    _, execute = recorder()
+    brain.run("sweep", chat, execute, max_turns=2, trace_path=tmp_path / "t.jsonl")
+    assert "Numbers-first" not in systems[0]
+    brain.run("sweep", chat, execute, max_turns=2, trace_path=tmp_path / "t2.jsonl",
+              numbers_first_prompt=True)
+    assert "Numbers-first rules" in systems[1] and "ALREADY visible" in systems[1]
+    assert '"numbers_first_prompt": true' in (tmp_path / "t2.jsonl").read_text()
+
+
+def test_settle_poll_retries_transient_capture_failures(tmp_path: Path, monkeypatch):
+    # R2 screening: rapid settle polls stormed the VM screenshot endpoint
+    # (OSWorldCaptureError). Within the bound, failures retry, not kill.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    calls = {"n": 0}
+
+    def capture():
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise RuntimeError("screenshot endpoint down")
+        return write_png(tmp_path / f"f{calls['n']}.png")
+
+    replies = iter(["click 1 1", 'done "ok"'])
+    result = brain.run(
+        "t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
+        capture=capture, initial_frame=False,
+        settle_until_stable_s=5.0, settle_quiet_s=0.8,
+    )
+    assert result.done_claimed and calls["n"] >= 4  # 2 failures + stable pair
+
+
 def _trace_entries(tmp_path: Path) -> list[dict]:
     import json
 

@@ -174,6 +174,26 @@ def task_message(task: str) -> str:
     return f"Task: {task}"
 
 
+# REPEAT-EXP-2 Round-3 ablation (--numbers-first-prompt): prefer screens that
+# already show the needed numbers (list cards, summary/aggregate views) over
+# opening every item; open an item only when its numbers are visible nowhere
+# already visited. Targets the structural list-revisit floor measured in R2s:
+# thorough per-item opening must re-enter the list state after every item.
+NUMBER_FIRST_RULES = """\
+Numbers-first rules:
+- Before opening any item/page, check whether the numbers you need are
+  ALREADY visible on this screen (list cards, summary or aggregate views,
+  tables you have already seen). If they are, record them from here - do
+  not open the item just to confirm numbers you can already read.
+- Open an item individually only when its numbers are not visible on any
+  screen you have already visited. When you return to a list you have seen
+  before, scroll to the next unvisited item instead of re-reading the
+  items at the top.
+- Keep a running mental list of what you have already recorded; finish
+  once every needed number is recorded, even if you never opened some
+  items individually."""
+
+
 # REPEAT-EXP-2 ablation (--traversal-prompt): systematic-traversal rules,
 # appended only when the flag is set so the default prompt is unchanged.
 # Targets the reload-loop cycle in run 20261226T161420, where the model
