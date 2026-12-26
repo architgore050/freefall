@@ -1040,6 +1040,43 @@ def test_settle_poll_retries_transient_capture_failures(tmp_path: Path, monkeypa
     assert result.done_claimed and calls["n"] >= 4  # 2 failures + stable pair
 
 
+def test_cycle_block_refuses_action_after_threshold_revisits(tmp_path: Path, monkeypatch):
+    # Round-4 lever (b): A B A B A - the 2nd revisit of A arms the block on
+    # the click key that produced it; repeating that click is refused with a
+    # visited-states list and never reaches the executor.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = [
+        write_png(tmp_path / "a1.png", color=(0, 0, 0)),
+        write_png(tmp_path / "b1.png", color=(255, 255, 255)),
+        write_png(tmp_path / "a2.png", color=(0, 0, 0)),
+        write_png(tmp_path / "b2.png", color=(255, 255, 255)),
+        write_png(tmp_path / "a3.png", color=(0, 0, 0)),
+    ]
+    it = iter(frames)
+    seen_msgs = []
+
+    def chat(messages):
+        seen_msgs.append([dict(m) for m in messages])
+        replies = ["click 100 100", "click 200 200", "click 100 100",
+                   "click 200 200", "click 100 100", "click 100 100",
+                   'done "click blocked by cycle-breaker error: finished honestly"']
+        return replies[len(seen_msgs) - 1]
+
+    rec, execute = recorder()
+    result = brain.run(
+        "loop", chat, execute, max_turns=10, trace_path=tmp_path / "t.jsonl",
+        capture=lambda: next(it), initial_frame=False, cycle_memory=True,
+        cycle_block_after=2, done_check=lambda s, t: True,
+    )
+    assert result.done
+    assert [c.line for c in rec].count("click 100 100") == 3  # t5 armed it; t6 refused pre-executor
+    joined = "\n".join(str(m.get("content", "")) for m in seen_msgs[6])
+    assert "cycle-breaker" in joined and "Visited states" in joined
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "cycle_block_armed"' in trace and '"kind": "cycle_block"' in trace
+    assert '"cycle_blocks": 1' in trace
+
+
 def _trace_entries(tmp_path: Path) -> list[dict]:
     import json
 

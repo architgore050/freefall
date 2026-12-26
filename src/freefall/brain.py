@@ -344,6 +344,7 @@ def run(
     settle_min_gradient: float | None = None,
     settle_poll_s: float | None = None,
     numbers_first_prompt: bool = False,
+    cycle_block_after: int = 0,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -443,6 +444,10 @@ def run(
         raise ValueError(f"settle_min_gradient must be >= 0, got {settle_min_gradient}")
     if settle_poll_s is not None and settle_poll_s <= 0:
         raise ValueError(f"settle_poll_s must be > 0, got {settle_poll_s}")
+    if cycle_block_after < 0:
+        raise ValueError(f"cycle_block_after must be >= 0, got {cycle_block_after}")
+    if cycle_block_after and not cycle_memory:
+        raise ValueError("cycle_block_after requires cycle_memory=True (revisit memory)")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -489,6 +494,12 @@ def run(
     # (non-consecutive) frame is a cycle revisit: fed back to the model.
     seen_frames: list[tuple[int, FrameFingerprint | None, str | None]] = []
     cycle_revisits = 0
+    # Enforced cycle-break (REPEAT-EXP-2 Round 4, cycle_block_after>=2):
+    # per-representative-state revisit counts + action keys blocked after the
+    # threshold-th revisit of that state.
+    revisit_counts: dict[int, int] = {}
+    blocked_action_keys: set = set()
+    cycle_blocks = 0
     prose_streak = 0  # consecutive turns with no executable command (HI-15)
     pending_error: str | None = None  # latest ERROR obs no successful action has followed
     pending_error_verb: str | None = None
@@ -522,6 +533,46 @@ def run(
             elif digest is not None and seen_digest is not None and digest == seen_digest:
                 matches.append(seen_turn)
         return matches
+
+    def _action_key(cmd: Command):
+        """Coarse action identity for cycle-blocking: verb + rounded target,
+        so near-identical clicks (the same button at ±2px) block together."""
+        if cmd.verb == "click":
+            return ("click", round(cmd.args.get("x", 0) / 100), round(cmd.args.get("y", 0) / 100))
+        if cmd.verb == "press":
+            return ("press", str(cmd.args.get("text", "")).lower())
+        if cmd.verb == "scroll":
+            return ("scroll", cmd.args.get("direction"))
+        if cmd.verb in ("type", "open"):
+            return (cmd.verb, str(cmd.args.get("text", ""))[:40])
+        return (cmd.verb,)
+
+    def _visited_states_text() -> str:
+        """Cluster seen_frames by framediff threshold vs representatives and
+        render 'state A turns [..]' landmarks for block feedback."""
+        reps: list[tuple[int, object, object]] = []  # (rep_turn, fp, digest)
+        groups: list[list[int]] = []
+        for seen_turn, seen_fp, seen_digest in seen_frames:
+            placed = False
+            for idx, (rep_turn, rep_fp, rep_digest) in enumerate(reps):
+                if seen_fp is not None and rep_fp is not None:
+                    frac = frame_change_fraction(rep_fp, seen_fp)
+                    if frac is not None and frac <= FRAME_UNCHANGED_THRESHOLD:
+                        groups[idx].append(seen_turn)
+                        placed = True
+                        break
+                elif seen_digest is not None and seen_digest == rep_digest:
+                    groups[idx].append(seen_turn)
+                    placed = True
+                    break
+            if not placed:
+                reps.append((seen_turn, seen_fp, seen_digest))
+                groups.append([seen_turn])
+        parts = []
+        for idx, turns in enumerate(groups):
+            label = chr(ord("A") + idx) if idx < 26 else f"S{idx + 1}"
+            parts.append(f"state {label} at turns {turns}")
+        return "; ".join(parts)
 
     try:
         _chat_params = inspect.signature(chat).parameters
@@ -581,6 +632,7 @@ def run(
                 "settle_min_gradient": settle_min_gradient,
                 "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
                 "numbers_first_prompt": numbers_first_prompt,
+                "cycle_block_after": cycle_block_after,
             }
         )
         if want_initial:
@@ -1025,6 +1077,25 @@ def run(
                         )
                     results.append((obs, guard_png))
                     continue
+                # Enforced cycle-break (Round 4): refuse an action key that
+                # has already produced cycle_block_after revisits of the same
+                # state; the visited-states list tells the model its options.
+                if (cycle_block_after and cmd.ok and cmd.verb not in ("say", "done")
+                        and _action_key(cmd) in blocked_action_keys):
+                    cycle_blocks += 1
+                    obs = (
+                        "ERROR: action blocked by cycle-breaker: this action has already "
+                        f"led back to the same screen {cycle_block_after}+ times. "
+                        f"Visited states so far: {_visited_states_text()}. Choose an "
+                        "action that leads somewhere new, or finish honestly with "
+                        "what you have collected."
+                    )
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "cycle_block", "action": str(_action_key(cmd)),
+                            "text": obs})
+                    pending_error, pending_error_verb = obs, cmd.verb
+                    results.append((obs, None))
+                    continue
                 obs = execute(cmd)
                 turn.observations.append(obs)
                 record({"turn": n, "kind": "observation", "text": obs})
@@ -1222,6 +1293,16 @@ def run(
                         if results:
                             _obs, _png0 = results[-1]
                             results[-1] = (f"{_obs}\n{_feedback}", _png0)
+                        if cycle_block_after:
+                            _rep = min(_matches)
+                            revisit_counts[_rep] = revisit_counts.get(_rep, 0) + 1
+                            if revisit_counts[_rep] >= cycle_block_after:
+                                for _cmd in commands:
+                                    if _cmd.ok and _cmd.verb not in ("say", "done"):
+                                        blocked_action_keys.add(_action_key(_cmd))
+                                record({"turn": n, "kind": "cycle_block_armed", "rep": _rep,
+                                        "revisits": revisit_counts[_rep],
+                                        "blocked": sorted(str(k) for k in blocked_action_keys)})
                     seen_frames.append((n, _fp, _digest))
 
             _append_history(results)
@@ -1254,6 +1335,8 @@ def run(
                     "same_frame_streak": same_frame_streak,
                     "cycle_memory": cycle_memory,
                     "cycle_revisits": cycle_revisits,
+                    "cycle_block_after": cycle_block_after,
+                    "cycle_blocks": cycle_blocks,
                     "elapsed_s": round(time.monotonic() - started, 3),
                     "max_turns": max_turns,
                     "max_wall_time_s": max_wall_time_s,

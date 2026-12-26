@@ -243,6 +243,7 @@ def _run(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            cycle_block_after=getattr(args, "cycle_block_after", 0),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -316,6 +317,7 @@ def _voice(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            cycle_block_after=getattr(args, "cycle_block_after", 0),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -443,6 +445,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settle-min-gradient", type=float, default=None, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling)")
     p.add_argument("--settle-poll-s", type=float, default=None, help="poll interval seconds for --settle-until-stable-s (default 0.4; raise if the screenshot endpoint fails under rapid polling)")
     p.add_argument("--numbers-first-prompt", action="store_true", help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; REPEAT-EXP-2 Round-3 ablation)")
+    p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
 
 
 def main(argv: list[str] | None = None) -> int:
