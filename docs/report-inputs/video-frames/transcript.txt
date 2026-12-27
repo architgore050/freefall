@@ -1,0 +1,11 @@
+This is Qwen 4, clicking targets on a data center card, 219 milliseconds each.
+ChatGPT's Skydive, below, needs 504.
+The open source tool is FlashCUA, and you can copy its trick.
+A normal tool call for one click is about 43 tokens.
+FlashCUA writes click, X, Y.
+that's 10. On my own 12 gigabyte card, the long format took 1.02 seconds a
+click, the short one 0.67.
+If the buttons are big, shrink the screenshot too.
+In the full tool, half size took each target from 1.79 seconds to
+0.96. It also filled in this flight form in 36.8 seconds, all 11 answers
+right. My settings are in the long video, linked below.

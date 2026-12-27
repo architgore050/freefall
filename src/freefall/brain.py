@@ -18,7 +18,15 @@ from .framediff import (
     frame_change_fraction,
     frame_fingerprint,
 )
-from .prompt import NUMBER_FIRST_RULES, SYSTEM, SYSTEM_LIVE, TRAVERSAL_RULES, build_system, task_message
+from .prompt import (
+    NUMBER_FIRST_RULES,
+    SHORT_COMMAND_RULES,
+    SYSTEM,
+    SYSTEM_LIVE,
+    TRAVERSAL_RULES,
+    build_system,
+    task_message,
+)
 from .provider import image_part
 
 
@@ -345,6 +353,8 @@ def run(
     settle_poll_s: float | None = None,
     numbers_first_prompt: bool = False,
     cycle_block_after: int = 0,
+    short_commands: bool = False,
+    screenshot_scale: float = 1.0,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -408,6 +418,12 @@ def run(
     applies. ``compact_threshold_tokens=0`` or ``context_tokens=0``
     disables it (``summarize`` is then never called).
 
+    FlashCUA speed forms (VIDEO-IMPL, both default-off): ``short_commands``
+    appends SHORT_COMMAND_RULES (``click!X,Y`` clicks; the parser accepts
+    that spelling always) and ``screenshot_scale`` (<1) downsizes only the
+    image parts sent to the model - captured frames, fingerprints and the
+    0-1000 click grid are unchanged.
+
     Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
     a ``done`` claim is verified only when the caller-supplied ``done_check``
     (summary, turns) passes - otherwise it stops ``done_unverified`` with
@@ -448,6 +464,15 @@ def run(
         raise ValueError(f"cycle_block_after must be >= 0, got {cycle_block_after}")
     if cycle_block_after and not cycle_memory:
         raise ValueError("cycle_block_after requires cycle_memory=True (revisit memory)")
+    # VIDEO-IMPL (FlashCUA tricks, both default-off ablations): short
+    # click!X,Y prompt form is a TEXT-mode grammar, so it cannot combine
+    # with JSON tools mode; screenshot_scale downsizes only the image
+    # sent to the model (see provider.image_part), never the captured
+    # frame used for fingerprint/no-progress checks.
+    if short_commands and tools_mode:
+        raise ValueError("short_commands is a text-grammar form; it cannot combine with tools_mode=True")
+    if not 0 < screenshot_scale <= 1:
+        raise ValueError(f"screenshot_scale must be in (0, 1], got {screenshot_scale}")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -470,6 +495,8 @@ def run(
         system_text = f"{system_text}\n{TRAVERSAL_RULES}\n"
     if numbers_first_prompt:
         system_text = f"{system_text}\n{NUMBER_FIRST_RULES}\n"
+    if short_commands:
+        system_text = f"{system_text}\n{SHORT_COMMAND_RULES}\n"
     messages: list[dict] = [
         {"role": "system", "content": system_text},
         {"role": "user", "content": task_message(task)},
@@ -633,6 +660,8 @@ def run(
                 "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
                 "numbers_first_prompt": numbers_first_prompt,
                 "cycle_block_after": cycle_block_after,
+                "short_commands": short_commands,
+                "screenshot_scale": screenshot_scale,
             }
         )
         if want_initial:
@@ -649,7 +678,7 @@ def run(
                 "content": [
                     {"type": "text", "text": task_message(task)},
                     {"type": "text", "text": "This is what the screen looks like right now."},
-                    image_part(png),
+                    image_part(png, scale=screenshot_scale),
                 ],
             }
 
@@ -879,7 +908,7 @@ def run(
                         if png is not None:
                             messages.append({"role": "user", "content": [
                                 {"type": "text", "text": "This is what the screen looks like after the tool was executed."},
-                                image_part(png),
+                                image_part(png, scale=screenshot_scale),
                             ]})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
@@ -898,7 +927,7 @@ def run(
                                 "type": "text",
                                 "text": "This is what the screen looks like after the tool was executed.",
                             })
-                            content.append(image_part(png))
+                            content.append(image_part(png, scale=screenshot_scale))
                         messages.append({"role": "user", "content": content})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})

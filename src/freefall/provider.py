@@ -35,9 +35,33 @@ class ProviderError(RuntimeError):
         self.retryable = retryable
 
 
-def image_part(png: Path) -> dict:
-    """One OpenAI ``image_url`` content part for a local PNG, as a data URL."""
-    data = base64.b64encode(Path(png).read_bytes()).decode("ascii")
+def image_part(png: Path, *, scale: float = 1.0) -> dict:
+    """One OpenAI ``image_url`` content part for a local PNG, as a data URL.
+
+    ``scale`` (0, 1] downsizes the image sent to the model (FlashCUA trick
+    #2 from the video-impl report: half width+height roughly halved
+    per-click latency on big targets). ``1.0`` sends the file bytes
+    unchanged - the historical behavior. Coordinates are unaffected: the
+    model reasons on the 0-1000 grid, executors map via the real display
+    size. Undecodable images fall back to the original bytes."""
+    if not 0 < scale <= 1:
+        raise ValueError(f"screenshot scale must be in (0, 1], got {scale}")
+    raw = Path(png).read_bytes()
+    if scale < 1.0:
+        try:
+            import io
+
+            from PIL import Image
+
+            with Image.open(io.BytesIO(raw)) as im:
+                w, h = im.size
+                small = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+                buf = io.BytesIO()
+                small.save(buf, format="PNG")
+            raw = buf.getvalue()
+        except Exception:
+            pass  # fake/undecodable frame in tests: send original bytes
+    data = base64.b64encode(raw).decode("ascii")
     return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
 
 

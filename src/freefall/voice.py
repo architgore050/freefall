@@ -277,6 +277,8 @@ def voice_loop(
     context_tokens: int = 57_344,
     summarize=None,
     tools_mode: bool = False,
+    short_commands: bool = False,
+    screenshot_scale: float = 1.0,
     wav_dir: Path | None = None,
     print_fn: Callable[[str], None] = print,
 ) -> int:
@@ -340,6 +342,8 @@ def voice_loop(
                 context_tokens=context_tokens,
                 summarize=summarize,
                 tools_mode=tools_mode,
+                short_commands=short_commands,
+                screenshot_scale=screenshot_scale,
                 capture=capture,
                 initial_frame=initial_frame,
                 live=live,

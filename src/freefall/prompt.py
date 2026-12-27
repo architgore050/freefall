@@ -194,6 +194,21 @@ Numbers-first rules:
   items individually."""
 
 
+# VIDEO-IMPL ablation (--short-commands, FlashCUA trick #1): the click
+# verb in its token-tight ``click!X,Y`` spelling instead of a JSON tool
+# call (~43 tokens) or the spaced text form. Appended only when the flag
+# is set, so the default prompt is unchanged. Coordinates stay on the
+# 0-1000 grid; every other verb keeps its plain text line.
+SHORT_COMMAND_RULES = """\
+Short-command rules (FlashCUA form):
+- Write clicks in the short form ``click!X,Y`` (no spaces, comma between
+  the coordinates), e.g. ``click!412,287``. X Y are still on the 0-1000
+  grid of the screenshot. Do NOT write the spaced ``click X Y`` form while
+  this rule is active.
+- Every other command keeps its normal one-line text form (``scroll down
+  3``, ``type "text"``, ``press return``, ``done SUMMARY``)."""
+
+
 # REPEAT-EXP-2 ablation (--traversal-prompt): systematic-traversal rules,
 # appended only when the flag is set so the default prompt is unchanged.
 # Targets the reload-loop cycle in run 20261226T161420, where the model

@@ -215,6 +215,8 @@ def _run(args: argparse.Namespace) -> int:
         thinking=args.thinking,
         observe=args.observe,
         trace=str(session.trace),
+        short_commands=getattr(args, "short_commands", False),
+        screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         **({"computer": "vm"} if session.is_vm else {}),
     )
     try:
@@ -244,6 +246,8 @@ def _run(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
+            short_commands=getattr(args, "short_commands", False),
+            screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -289,6 +293,8 @@ def _voice(args: argparse.Namespace) -> int:
         thinking=args.thinking,
         observe=args.observe,
         trace=str(session.trace),
+        short_commands=getattr(args, "short_commands", False),
+        screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         **({"computer": "vm"} if session.is_vm else {}),
     )
     try:
@@ -318,6 +324,8 @@ def _voice(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
+            short_commands=getattr(args, "short_commands", False),
+            screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -416,6 +424,14 @@ def _evalharness(args: argparse.Namespace) -> int:
     return 0
 
 
+def _screenshot_scale(text: str) -> float:
+    """argparse type: VIDEO-IMPL scale must be in (0, 1] (1.0 = full size)."""
+    value = float(text)
+    if not 0 < value <= 1:
+        raise argparse.ArgumentTypeError(f"screenshot scale must be in (0, 1], got {text}")
+    return value
+
+
 def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--base-url", help=f"OpenAI-compatible endpoint (default {DEFAULT_BASE_URL})")
     p.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
@@ -446,6 +462,8 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settle-poll-s", type=float, default=None, help="poll interval seconds for --settle-until-stable-s (default 0.4; raise if the screenshot endpoint fails under rapid polling)")
     p.add_argument("--numbers-first-prompt", action="store_true", help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; REPEAT-EXP-2 Round-3 ablation)")
     p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
+    p.add_argument("--short-commands", action="store_true", help="ask the model for FlashCUA clicks (click!X,Y) instead of spaced text clicks (VIDEO-IMPL ablation; incompatible with --tools)")
+    p.add_argument("--screenshot-scale", type=_screenshot_scale, default=1.0, help="downsize screenshots sent to the model by this factor, 0.5 = half width+height like the FlashCUA video (default 1.0 = full size; VIDEO-IMPL ablation)")
 
 
 def main(argv: list[str] | None = None) -> int:

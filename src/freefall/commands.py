@@ -120,6 +120,34 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
     line = line.strip()
     if not line:
         return None
+    # FlashCUA short form (video-impl): ``click!X,Y`` on the same 0-1000
+    # grid - one token-tight spelling of the click verb, canonicalized to
+    # the plain ``click X Y`` Command so executors are unchanged. Accepted
+    # always (harmless alias); the prompt only asks for it under
+    # --short-commands (brain.short_commands).
+    if line.lower().startswith("click!"):
+        if allowed is not None and "click" not in allowed:
+            return Command(
+                verb="click", line=line,
+                error="verb 'click' not in toolset", error_kind="not-in-toolset",
+            )
+        parts = line[6:].strip().replace(",", " ").split()
+        if len(parts) != 2:
+            return Command(verb="click", line=line, error="click! needs: click!X,Y", error_kind="bad-args")
+        try:
+            x, y = int(parts[0]), int(parts[1])
+        except ValueError:
+            return Command(
+                verb="click", line=line,
+                error="click coordinates must be integers", error_kind="bad-args",
+            )
+        if not (0 <= x <= GRID_MAX and 0 <= y <= GRID_MAX):
+            return Command(
+                verb="click", line=line,
+                error=f"click coordinates out of range (0-{GRID_MAX}): click {x} {y}",
+                error_kind="out-of-range",
+            )
+        return Command(verb="click", line=f"click {x} {y}", args={"x": x, "y": y})
     verb, _, _ = line.partition(" ")
     verb = verb.lower()
     if verb not in VERBS:
