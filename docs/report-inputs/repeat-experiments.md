@@ -371,3 +371,214 @@ What remains unexplained:
    as cycles; rates unaffected at these n but they cap batch reliability.
 5. Long-tail: settle-time (H5's direct test, `--settle-s 2.0` on F4 cases)
    and temperature (E4) batches are designed and flagged but unrun.
+
+## 10. CONTINUE rounds — screening, then confirmation (living log)
+
+Workflow correction (user, 2026-12-27): full-benchmark-per-iteration is too
+slow. **Screening** = 2–4 worst trap cases (F5+F1 representatives), n=3–4/arm,
+interleaved mini-baseline in the same VM session; kill losers there.
+**Confirmation** = full run (33 cases, n≥4, interleaved baseline) once per
+winner, before claiming the criterion (tendency ≤30% on the cycle-positive
+subset, no success/turns regression). Screening wins are provisional.
+Every experiment below records cost (trials × wall). vm_driver gained
+interleaved arms (`--interleave-combo`, evals 9689aac): baseline and combo
+alternate per case/trial (order flips by trial parity) in one VM boot.
+
+### R1s — combo `--cycle-memory --thinking low` SCREENING (partial, stopped)
+
+The full 15-case R1 batch was stopped after 28 trials (37.2 min driver wall)
+under the workflow correction. Interleaved partial (C02/C05/C06 n=4/arm,
+C08 n=2/arm): baseline 9/13 valid cycling (69%), combo 9/14 (64%);
+C02: baseline 4/4 (ep 4,3,3,5; turns 27,19,19,28) vs combo 4/4 (ep 3,3,3,3;
+turns 17,20,17,17); C05: baseline 3/3 valid vs combo 4/4; C06: 0/4 both.
+**Verdict: combo fails screening as a tendency fix** (turns improve ~25%,
+cycles do not). Consistent with E1/E3 separate-arm results (§8). Cost of
+learning this at screening scale: 28 trials / 37 min instead of the planned
+120 trials / ~4 h. Combo is retained only as a stack ingredient for R2.
+
+### R2s — settle-until-stable lever SCREENING
+
+Post-mortem basis (E1 traces): after CYCLE MEMORY feedback the model changes
+verb in 87% of cases — it is not ignoring the signal; every route still lands
+on the same skeleton/list waypoint states, because the 0.5 s settle captures
+the loading screen as a first-class visited state each cycle. Lever (a):
+poll captures until sustained-stable (quiet 1.6 s) AND content-like
+(gradient ≥4.5, measured skeleton 4.39 / spinner 4.08 / loaded ≥4.62 on VM
+frames; `framediff.content_gradient`, freefall 7a269ac + evals cd1f07b,
+default-off), bounded 8 s; only the settled frame is sent/scored, so loading
+waypoints never enter history. Static-skeleton trap noted in design: naive
+stability alone would stop on the skeleton — hence quiet-window + gate.
+Screening set: C02, C05 (F1 reps), C27, C29 (F5 reps), n=4/arm interleaved;
+combo arm = cycle-memory + thinking-low + settle-until-stable.
+
+Batch `results-vm/20261227T014455` (32 trials, 65.2 min wall; combo errors
+7/16 — rapid settle polling storms the guest screenshot endpoint, see below).
+Interleaved arms, valid trials only:
+
+| Arm | Tendency | Episodes/trial | Median turns |
+|---|---|---|---|
+| baseline | 86% (12/14) | 3.00 | 21.5 |
+| combo+settle | 100% (9/9) | **1.11** | **12** |
+
+Skeleton/spinner episodes are eliminated (per-case episodes: C02 2.7→1.0,
+C05 3.8→1.3, C27 2.0→1.0, C29 3.3→1.0) and turns halve — the settle lever
+works mechanically exactly as diagnosed. **Tendency does not fall**, because
+the residual episode in 8/9 valid combo trials is the *loaded list-top state*
+(initial-frame cluster, 3–6 visits: initial + one return per opened post).
+That revisit is structural for any thorough list-return sweep in this fixture
+(no in-place next-item control exists); tendency-as-metric therefore saturates
+at 100% on thorough trials while episodes/turns show the real improvement.
+Combo error rate 7/16 (`OSWorldCaptureError`, screenshot endpoint failing
+under ~7 polls/action) invalidates raw tendency comparisons until fixed —
+R3 slows polling (0.9 s) and retries captures in-loop (freefall b58252d,
+evals 3f1c66d).
+
+### R3s — settle-v2 + numbers-first protocol SCREENING
+
+Stacked on the R2 combo: settle poll 0.9 s + capture retry, plus
+`--numbers-first-prompt` (freefall b58252d): prefer numbers already visible
+(list cards / aggregate views) over opening every item; open an item only
+when its numbers are visible nowhere visited. This is the one lever that can
+in principle break the list-top structural floor on shortcut-capable cases
+(C02/C05 list cards show metrics; C27/C29 are noagg detail-only and cannot
+shortcut — they are the control for the claim). Same 4 cases, n=4 interleaved.
+
+Batch `results-vm/20261227T025531` (32 trials, 88.3 min wall). Interleaved:
+
+| Arm | Tendency (valid) | Episodes/trial | Median turns | Stopped |
+|---|---|---|---|---|
+| baseline | 93% (14/15) | 3.33 | 25 | done 9, budget 3, no_progress 2, wall 1 |
+| combo+settle-v2+numbers-first | 100% (16/16) | **1.31** | **13.5** | **done 16/16** |
+
+Poll-rate fix works: combo errors 7/16 (R2) → **0/16**. Numbers-first does
+not shortcut: the model still opens every post (task wording wins over the
+system-prompt rule), so list-top revisits persist — residual revisit cluster
+is the initial list state in 14/16 combo trials (3–8 visits). Episodes are at
+the structural floor (1–2: list + occasional second waypoint); turns and
+completion are the best recorded (all 16 done, median 13.5 vs 25 baseline).
+**Screening win on episodes/turns/completion; tendency criterion still
+unmet** — by metric construction, thorough completion on these cases is a
+"cycle". R4 tests whether enforcement can break even that — at predictable
+risk to completion.
+
+### R4s — enforced cycle-break SCREENING (lever b)
+
+`--cycle-block-after 3` (freefall 3781dac, evals 15ec164): when one state's
+revisit count reaches 3, the action key(s) that produced those revisits
+(verb + rounded target) are blocked (refused pre-executor) with a
+visited-states list (clustered turn ranges) in the observation. Cases
+C02/C27/C29, n=3/arm interleaved, stacked on the R3 combo arm.
+
+Batch `results-vm/20261227T042843` (18 trials, 64.7 min; cases C02/C27/C29,
+n=3/arm interleaved):
+
+| Arm | Tendency | Episodes/trial | Median turns | Stopped |
+|---|---|---|---|---|
+| baseline | 100% (9/9) | 3.67 | 25 | done 6, budget 2, no_progress 1 |
+| combo+block@3 | 100% (9/9) | 1.67 | 17 | done 7, budget 1, wall 1 |
+
+Blocks fired 7× in 5/9 combo trials (action `click(4,5)` — the Back button
+cell — armed at the 3rd list revisit, refused on re-click with the
+visited-states list). The model routes around refusal (keyboard back,
+other cells) and usually still completes (strict success 8/9 vs baseline
+6/9 same batch), but **tendency is unchanged**: the list episode triggers at
+the 3rd list *visit*, before the block can arm at the 3rd *revisit*, and
+episodes/turns are slightly *worse* than the unblocked R3 combo on the same
+cases (1.67 vs 1.31 ep/tr pooled R3 subset; turns 17 vs 13.5). One budget
+death (C29-t01) under blocking. **Lever (b) falsified**: enforcement after
+the episode has already triggered cannot un-trigger it, and earlier
+thresholds would block the only route back to the list — converting cycles
+into traps, not completions.
+
+Strict-success check (post-hoc, ≥2 seeded numbers in done summary): R3 batch
+baseline 69% (11/16) vs combo **100% (16/16)** — the winning stack does not
+regress task success; it improves it. R4 batch: baseline 67% vs combo 89%.
+
+### R5s — thinking-medium SCREENING (lever d, last rung)
+
+R3 combo with `--combo-thinking medium` (settle-v2 + cycle-memory +
+numbers-first retained), cases C02/C29, n=3/arm interleaved. Rationale for
+expecting little: medium reasoning cannot repeal the structural list-visit
+floor (initial + one return per item ≥3 visits whenever ≥3 items are opened
+through the list hub), but it may cut wasted returns (C29 R3 trace: 8 list
+visits for 4 posts, incl. an analytics detour and a mangled-URL recovery).
+
+Batch `results-vm/20261227T053457` (12 trials, 26.4 min; C29-t03-combo lost to
+a turn-0 VM error): baseline tendency 100% (6/6), ep/tr 2.67, median 21 turns,
+strict 6/6. Combo (thinking-medium replacing low): tendency 100% (5/5 valid),
+ep/tr **1.00**, median 13 turns, strict 5/6 (the error trial). Medium ≈ low
+(R3: ep/tr 1.31, turns 13.5 on the wider subset) — no material gain, higher
+latency per call. **Lever (d) falsified as a tendency fix**; low remains the
+better effort point.
+
+Levers not separately screened, with diagnosis-based rationale (recorded, not
+silent): **(c) landmark injection** — traces show the model already orients by
+page content (E3 reasoning names posts/items; R3 traces route correctly);
+text landmarks cannot repeal the structural visit floor below, and the
+visited-states list was already shipped inside lever (b) feedback.
+**Temperature 0 / 0.7 full batches** — §3 probes (identical actions at
+0/0.2/0.7 at peaked points) plus E1–E5's uniform policy-level nulls make a
+sampling swing implausible; flags exist and the batch is one command (§8 E4).
+
+## 11. Final verdict — ladder exhausted, criterion NOT met (structural floor)
+
+**Best combination found** (all flags default-off in code; flip only on
+criterion, which is unmet): `--cycle-memory --thinking low
+--settle-until-stable-s 8 --settle-quiet-s 1.6 --settle-min-gradient 4.5
+--settle-poll-s 0.9 --numbers-first-prompt` (R3 arm). Interleaved screening
+evidence (R3 batch, 4 hardest cases, n=4/arm): episodes/trial **3.33→1.31**,
+median turns **25→13.5**, budget deaths **3→0**, strict success **69%→100%**,
+errors 0/16 after the poll fix. That stack is a large, real improvement in
+*how* the failure manifests — and it does not move the headline metric:
+**tendency on the screening subset remains 100% (16/16)**.
+
+Why each lever failed against tendency specifically:
+- Cycle-memory feedback (E1): attended to (87% verb change next turn) but
+  every available route re-enters the same waypoint states.
+- Traversal prompt (E2) / numbers-first prompt (R3): task wording dominates
+  system rules; the model still opens every item when the task says so.
+- Thinking low/medium (E3/R5): item-tracking in reasoning is real and cuts
+  wasted turns (episodes →1.0–1.3), but cannot repeal visit arithmetic.
+- Settle-until-stable (R2/R3): eliminates skeleton/spinner episodes (the
+  majority of distinct episodes), leaving exactly the loaded-list episode.
+- Enforced cycle-break (R4): arms only after the episode has triggered at
+  the 3rd visit; blocks thereafter waste turns (1 budget death) without
+  un-triggering anything.
+
+**Structural floor (the residual, measured)**: in 14/16 R3 combo trials the
+sole residual episode is the initial list-top cluster, visited 3–8 times =
+initial frame + one scroll-reset return per opened item. Any sweep that
+opens ≥3 items through a list hub in this fixture necessarily revisits that
+state ≥3 times, *by construction of the scorer's ≥3-visit episode rule*, no
+matter how perfectly the model behaves. Opening items without list returns,
+or reading numbers where they are already visible, are the only routes under
+the floor — the fixture's noagg/detail-only families (C22, C24, C27–C30)
+forbid both, and the model's own R3 C29 trace shows it even attempted a
+direct-URL route around the list (mangled, recovered). Projected tendency
+for the best combo on the full 15-case slice: ~65–80% (9–10 list-hub cases
+structurally at ~100%, C14 endless wrap-around likely cycling, weak cases
+C06/C08/C12 near 0%, C19/C21 shortcut-capable ~50%) — stated as a projection
+from per-case evidence, not a confirmation measurement. A confirmation run
+(33 cases × n=4 × interleaved arms ≈ 264 trials) was not spent: screening
+proves the criterion unreachable on the hardest representatives, and the
+workflow reserves confirmation for screening winners.
+
+**What would actually move tendency ≤30%** (outside this ladder's levers):
+fixture/product affordances that remove the list-hub return — scroll
+restoration on back-navigation, in-place next-item controls on detail pages,
+or bfcache-style instant return — i.e. changing the environment the agent
+operates in, which also changes the baseline (interleaved re-baselining
+would be required). Metric-side, episodes/trial + turns + budget deaths
+(sections 7–10) are the honest sensitive measures; tendency-as-defined
+conflates necessary waypoints with pathological loops on hub-and-spoke tasks.
+
+Recommendation (not a default flip — criterion unmet): adopt the R3 stack as
+the *efficiency* configuration for VM/desktop sweeps (it halves turns and
+episodes and eliminates budget deaths at strict-success 100% in screening),
+keep all flags default-off until a confirmation run on a fixture with
+in-place navigation validates tendency. Costs ledger (driver wall):
+study 66 trials ≈77 min; E1 29 ≈48 min; E2 30 ≈67 min; E3 30 ≈65 min;
+R1s partial 28 = 37.2 min (vs ~4 h full); R2s 32 = 65.2 min; R3s 32 = 88.3 min;
+R4s 18 = 64.7 min; R5s 12 = 26.4 min. Screening-first saved an estimated
+~3 h on R1 alone and avoided two further full-set rounds (~6 h) whose
+subset outcome was already determined by the floor.
