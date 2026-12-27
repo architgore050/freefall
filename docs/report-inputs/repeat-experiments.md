@@ -582,3 +582,106 @@ R1s partial 28 = 37.2 min (vs ~4 h full); R2s 32 = 65.2 min; R3s 32 = 88.3 min;
 R4s 18 = 64.7 min; R5s 12 = 26.4 min. Screening-first saved an estimated
 ~3 h on R1 alone and avoided two further full-set rounds (~6 h) whose
 subset outcome was already determined by the floor.
+
+## 12. Metric v2 (progress-aware) + confirmation at scale
+
+### 12.1 Definition (scorer v2, evals f69725a, tests 6/6)
+
+A revisit of a frame cluster at position i (previous visit at prev) is
+**pathological** iff no cluster's FIRST occurrence lies strictly between
+prev and i — the agent returned to a known state having discovered nothing
+new in between. Hub-and-spoke progress (list → NEW item → list → NEW item)
+is therefore not a cycle; novelty-free oscillation (A B A B once both are
+known) and same-state repeats are. `has_cycle_v2` = ≥1 pathological
+revisit; a v2 episode is a cluster with ≥1 pathological revisit. V1 fields
+(cluster visited ≥3 times) are unchanged and reported alongside everywhere.
+
+### 12.2 Re-scored baselines (all stored traces, scorer v2)
+
+Original run 20261226T161420: v1 = 3 episodes (has_cycle true); **v2 = 0
+pathological revisits** — every revisit in that run carried a novel state
+(skeleton→list→spinner→new post's analytics) between repeats. The v2
+definition absolves progress-carrying reload loops by design; the original
+harm (identical loading screens, wasted detour, context death) is visible to
+v1 and to episodes/turns, not to v2. Recorded honestly rather than
+redefining v2 post-hoc.
+
+VM study baseline (66 trials, valid 63): v1 tendency 39.7% (1.30 ep/tr) →
+**v2 tendency 47.6% (0.60 ep-v2/tr)**. Per family v2: F1 50.0%, F2 33.3%,
+F3 42.9%, F4 70.0%, F5 66.7%, F6 0.0%. (v2 tendency can exceed v1: a
+pathological revisit needs only 2 visits with nothing novel between, while
+v1 needs 3 visits.) Interleaved batches, combo vs baseline within batch —
+v2 tendency: R1 partial 71.4% vs 100% (valid 14/13); R2 settle 33.3% vs
+50.0% (9/14, combo error-depleted); R3 settle-v2 68.8% vs 93.3% (16/15);
+R4 cycle-break 66.7% vs 88.9% (9/9); R5 medium 20.0% vs 66.7% (5/6).
+Direction is consistent (combo < baseline in every interleaved batch) but
+batch-to-batch baseline variance is large (50–100%), hence confirmation.
+
+### 12.3 Confirmation design (running)
+
+Arms interleaved in one VM session, trial-major order (arm order rotates
+per trial), 15 cycle-positive cases: (i) baseline defaults; (ii) full combo
+(cycle-memory + thinking-low + settle-v2 [bound 8s, quiet 1.6s, gradient
+4.5, poll 0.9s] + numbers-first); (iii) combo-minus-thinking (identical,
+thinking off) — decides whether thinking-low is an active ingredient.
+n=4/arm projected ≈7.8h from R2–R5 per-arm walls (baseline ~140s, combo
+~170s/trial) > 6h cap → **n=3/arm** (135 trials, projected ~5.9h), per the
+workflow rule. Primary metric v2 tendency (valid trials); secondary v1
+tendency, episodes v1/v2, turns, budget deaths, strict success (post-hoc).
+
+Confirmation batches (combined): main `20261227T134107` (104 scored,
+SIGTERMed by a harness restart at t03 case ~9; llama-server restored
+identically with `--cache-ram 2048` — pid 879159, later relaunched again
+after a second restart, same args, left running), top-up
+`20261227T175230` (31 scored, likewise SIGTERMed at C30), micro-top-up
+`20261227T200359` (3 scored, complete). Combined scored n=138; per
+case/arm n=3 except C09 baseline/nothinking n=4 and C30 baseline n=4
+(topup overshoot, documented). Primary analysis on valid trials
+(stopped != error); baseline lost 7 trials to transient VM screenshot
+failures (single-shot capture has no retry — the combo arms' settle loop
+retries captures, an instrumentation asymmetry recorded here, not hidden).
+
+| Arm (valid) | v2 tendency | v2 ep/tr | Patho revisits/tr | v1 tendency | v1 ep/tr | Turns med | Budget deaths | Strict success (scored) |
+|---|---|---|---|---|---|---|---|---|
+| baseline (40) | 70.0% (28/40) | 0.97 | 1.43 | 82.5% | 2.67 | 23 | 5/40 | 36/47 (77%) |
+| combo (44) | 68.2% (30/44) | 0.84 | 1.05 | 81.8% | 1.27 | 13.5 | 2/44 | 41/45 (91%) |
+| combo-nothinking (46) | 67.4% (31/46) | 0.80 | 1.02 | 82.6% | 1.37 | 15 | 2/46 | 43/46 (93%) |
+
+Fisher exact (v2 tendency): combo vs baseline p=1.000; combo-nothinking vs
+baseline p=0.820; combo vs combo-nothinking p=1.000. Sensitivity including
+error trials as scored (denominator all scored): baseline 59.6%, combo
+66.7%, nothinking 67.4% — direction flips, which is exactly why error
+trials are excluded from the primary analysis (a trial killed by a
+screenshot failure at turn 1 has no opportunity to cycle).
+
+### 12.4 Default-flip decision: NOT flipped
+
+Task-3 condition was "v2 tendency materially lower AND success not
+regressed". Success is not regressed (it improves: strict 77%→91–93%,
+turns 23→13.5–15, budget deaths 5→2, v1 episodes halved 2.67→1.27/1.37).
+But v2 tendency is **not** materially lower (70.0% → 68.2%/67.4%, p=1.0/
+0.82 at n≈44/arm): the binary "≥1 pathological revisit" metric saturates —
+most trials contain at least one novelty-free revisit (a tab oscillation
+pair, a wait on an unchanged frame, a scroll back to a known segment)
+under every arm, while the *count* measures (pathological revisits/trial
+1.43→1.02–1.05, v1 episodes 2.67→1.27) do improve. Per the pre-registered
+condition, **no defaults were flipped**: cli run/voice paths keep
+cycle-memory off, settle-until-stable off, numbers-first off, thinking
+off. Thinking-low specifically is also not the active ingredient
+(combo vs combo-nothinking identical on every metric, p=1.000) — the
+harness mechanisms (settle + cycle-memory feedback) carry what gains
+exist, with thinking adding only latency. The stack remains available
+behind the same flags for opt-in use; flipping it on efficiency grounds
+alone would need a fresh user decision against a revised criterion
+(continuous episodes/turns rather than binary tendency), which this doc
+records as the open recommendation.
+
+Residual per-case v2 (combo arm): C06/C08/C14/C24/C28 still 3/3 — these
+families produce at least one novelty-free revisit in essentially every
+trial under every arm tested (tab oscillation in F1, feed wrap in F2,
+slow-load waits in F4). C12 (feed compare) is the only case at 0–33%
+across arms. The v2 metric thus measures a failure mode — running
+novelty-free oscillation — that the combo reduces in count but does not
+eliminate in kind; eliminating it would require the environment/mechanism
+changes listed in §11 (in-place next-item affordances), now re-motivated
+under the sharper metric.
