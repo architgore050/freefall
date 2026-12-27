@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -7,7 +8,9 @@ from freefall import brain, cli, evalharness, provider
 from freefall.commands import TOOLSETS, parse
 from freefall.dryrun import DryRun
 from freefall.live import Live
-from freefall.prompt import SYSTEM, SYSTEM_LIVE, SYSTEM_MINIMAL, build_system
+from freefall.prompt import NUMBER_FIRST_RULES, SYSTEM, SYSTEM_LIVE, SYSTEM_MINIMAL, build_system
+
+NUMBERS_FIRST_SUFFIX = f"\n{NUMBER_FIRST_RULES}\n"
 
 
 def test_full_prompt_variants_are_the_historical_texts():
@@ -51,7 +54,8 @@ def test_mock_baseline_runs_through_brain_run():
     # HI-09: in DryRun the done claim is unverified - claimed, not done.
     assert row["done_claimed"] and not row["done"] and row["stopped"] == "done_unverified"
     assert row["turns"] == 2
-    assert chat.seen[0][0]["content"] == SYSTEM  # dry-run prompt, as cli.run sends
+    # Default combo on: numbers-first rules appended, as cli.run sends.
+    assert chat.seen[0][0]["content"] == SYSTEM + NUMBERS_FIRST_SUFFIX
 
 
 def test_restricted_tools_ablation_fails_the_click_task():
@@ -91,7 +95,7 @@ def test_minimal_prompt_ablation_sends_the_minimal_prompt():
     row = evalharness.run_task(
         task, chat, ablation=evalharness.Ablation("minimal-prompt", prompt_variant="minimal")
     )
-    assert chat.seen[0][0]["content"] == SYSTEM_MINIMAL
+    assert chat.seen[0][0]["content"] == SYSTEM_MINIMAL + NUMBERS_FIRST_SUFFIX
     assert row["prompt_sha256"] != evalharness.run_task(task, evalharness.mock_chat_factory(task))[
         "prompt_sha256"
     ]
@@ -145,7 +149,7 @@ def test_evalharness_and_cli_run_send_identical_messages(tmp_path: Path, monkeyp
     # DryRun trace went to runs/<stamp>.jsonl under tmp_path (chdir above).
 
     assert sent and sent[0] == eval_first
-    assert sent[0][0]["content"] == SYSTEM
+    assert sent[0][0]["content"] == SYSTEM + NUMBERS_FIRST_SUFFIX
     assert sent[0][1]["content"] == f"Task: {task_text}"
 
 
@@ -158,6 +162,67 @@ def test_thinking_mode_is_recorded_per_row():
     assert "| thinking |" in evalharness.render_summary([default])
     with pytest.raises(ValueError):
         evalharness.run_task(task, evalharness.mock_chat_factory(task), thinking="max")
+
+
+def test_combo_defaults_on_and_recorded_per_row():
+    task = evalharness.TASKS[0]
+    chat = evalharness.mock_chat_factory(task)
+    row = evalharness.run_task(task, chat)
+    assert row["cycle_memory"] is True and row["numbers_first_prompt"] is True
+    assert row["settle_until_stable_s"] == 8.0 and row["settle_quiet_s"] == 1.6
+    assert row["settle_min_gradient"] == 4.5 and row["settle_poll_s"] == 0.9
+    assert row["prompt_sha256"] == hashlib.sha256(
+        (SYSTEM + NUMBERS_FIRST_SUFFIX).encode()
+    ).hexdigest()[:12]
+    # Explicit opt-out restores the pre-flip prompt/regime exactly.
+    off_chat = evalharness.mock_chat_factory(task)
+    off = evalharness.run_task(
+        task, off_chat, cycle_memory=False, numbers_first_prompt=False,
+        settle_until_stable_s=None, settle_quiet_s=None,
+        settle_min_gradient=None, settle_poll_s=None,
+    )
+    assert off["cycle_memory"] is False and off["numbers_first_prompt"] is False
+    assert off["settle_until_stable_s"] is None
+    assert off_chat.seen[0][0]["content"] == SYSTEM
+    assert off["prompt_sha256"] != row["prompt_sha256"]
+
+
+def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
+    captured = {}
+
+    def fake_run(args):
+        captured["run"] = args
+        return 0
+
+    def fake_voice(args):
+        captured["voice"] = args
+        return 0
+
+    def fake_eval(args):
+        captured["eval"] = args
+        return 0
+
+    monkeypatch.setattr(cli, "_run", fake_run)
+    monkeypatch.setattr(cli, "_voice", fake_voice)
+    monkeypatch.setattr(cli, "_evalharness", fake_eval)
+    combo = dict(
+        cycle_memory=True, numbers_first_prompt=True, settle_until_stable_s=8.0,
+        settle_quiet_s=1.6, settle_min_gradient=4.5, settle_poll_s=0.9,
+    )
+    assert cli.main(["run", "--text", "x"]) == 0
+    assert cli.main(["voice"]) == 0
+    assert cli.main(["evalharness"]) == 0
+    for key in ("run", "voice", "eval"):
+        args = captured[key]
+        assert args.thinking == "off"  # thinking default stays off
+        for field, want in combo.items():
+            assert getattr(args, field) == want, (key, field, getattr(args, field))
+    # Opt-outs: boolean negations + settle bound 0 disable settle polling.
+    assert cli.main(["run", "--text", "x", "--no-cycle-memory",
+                     "--no-numbers-first-prompt", "--settle-until-stable-s", "0"]) == 0
+    off = captured["run"]
+    assert off.cycle_memory is False and off.numbers_first_prompt is False
+    assert off.settle_until_stable_s == 0.0
 
 
 def test_cli_evalharness_mock_writes_jsonl_and_summary(tmp_path: Path, monkeypatch):

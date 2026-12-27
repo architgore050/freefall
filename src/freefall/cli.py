@@ -369,6 +369,12 @@ def _evalharness(args: argparse.Namespace) -> int:
             max_tokens=args.max_tokens,
             thinking=args.thinking,
             ablations=[a.name for a in ablations],
+            cycle_memory=getattr(args, "cycle_memory", False),
+            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
+            settle_quiet_s=getattr(args, "settle_quiet_s", None),
+            settle_min_gradient=getattr(args, "settle_min_gradient", None),
+            settle_poll_s=getattr(args, "settle_poll_s", None),
+            numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
         )
 
         def capture_factory(task, ablation):
@@ -393,6 +399,12 @@ def _evalharness(args: argparse.Namespace) -> int:
             thinking=args.thinking,
             tool_state=tool_state if getattr(args, "tools", False) else None,
             summarize=_summarizer(base_url, args.model, args.timeout, model_log),
+            cycle_memory=getattr(args, "cycle_memory", False),
+            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
+            settle_quiet_s=getattr(args, "settle_quiet_s", None),
+            settle_min_gradient=getattr(args, "settle_min_gradient", None),
+            settle_poll_s=getattr(args, "settle_poll_s", None),
+            numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
         )
         print(f"model io: {model_log.path}")
     else:
@@ -406,6 +418,12 @@ def _evalharness(args: argparse.Namespace) -> int:
             capture_factory=lambda task, ab: evalharness.fake_capture(tmp / f"{task.id}.png")
             if ab.needs_capture
             else None,
+            cycle_memory=getattr(args, "cycle_memory", False),
+            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
+            settle_quiet_s=getattr(args, "settle_quiet_s", None),
+            settle_min_gradient=getattr(args, "settle_min_gradient", None),
+            settle_poll_s=getattr(args, "settle_poll_s", None),
+            numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
         )
 
     out = Path(args.out) if args.out else Path("runs") / f"evalharness-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
@@ -438,13 +456,20 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
-    p.add_argument("--cycle-memory", action="store_true", help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (REPEAT-EXP-2 ablation)")
-    p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; REPEAT-EXP-2 ablation)")
-    p.add_argument("--settle-until-stable-s", type=float, default=None, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (REPEAT-EXP-2 Round-2 ablation)")
-    p.add_argument("--settle-quiet-s", type=float, default=None, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
-    p.add_argument("--settle-min-gradient", type=float, default=None, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling)")
-    p.add_argument("--settle-poll-s", type=float, default=None, help="poll interval seconds for --settle-until-stable-s (default 0.4; raise if the screenshot endpoint fails under rapid polling)")
-    p.add_argument("--numbers-first-prompt", action="store_true", help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; REPEAT-EXP-2 Round-3 ablation)")
+    # REPEAT-EXP-2 combo (confirmation §12.3-12.4 + flip-check 2026-12-28):
+    # cycle-memory + settle-until-stable + numbers-first are DEFAULT ON for
+    # run/voice; thinking stays OFF (combo-nothinking == combo in the
+    # confirmation). Opt out with --no-cycle-memory / --no-numbers-first-prompt
+    # / --settle-until-stable-s 0. Settle adds a bounded wait per action
+    # (min ~2.7s of polling at the tested params, cap 8s; VM confirmation:
+    # median trial wall 123s -> 156s despite turns 23 -> 15).
+    p.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (default on; --no-cycle-memory restores off)")
+    p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; only used when settle-until-stable is off)")
+    p.add_argument("--settle-until-stable-s", type=float, default=8.0, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (default 8 = tested combo; 0 disables)")
+    p.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6 = tested combo)")
+    p.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling; default 4.5 = tested combo)")
+    p.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9 = tested combo; 0.4 storms slow screenshot endpoints)")
+    p.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; default on; --no-numbers-first-prompt restores off)")
     p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
 
 
@@ -475,6 +500,12 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--top-p", type=float, default=None, help="top_p; omitted unless set")
     eval_cmd.add_argument("--top-k", type=int, default=None, help="top_k; omitted unless set")
     eval_cmd.add_argument("--tools", action="store_true", help="JSON tool calling instead of text grammar (--live only; mock unaffected)")
+    eval_cmd.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY on non-consecutive frame revisits (same flag/defaults as run/voice; --no-cycle-memory for combo-off)")
+    eval_cmd.add_argument("--settle-until-stable-s", type=float, default=8.0, help="poll captures until sustained-stable, bounded by this many seconds (same defaults as run/voice; 0 disables)")
+    eval_cmd.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
+    eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
+    eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
+    eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (same flag/defaults as run/voice; --no-numbers-first-prompt for combo-off)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
     eval_cmd.set_defaults(fn=_evalharness)

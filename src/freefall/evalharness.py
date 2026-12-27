@@ -27,7 +27,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import build_system
+from .prompt import NUMBER_FIRST_RULES, build_system
 from .provider import THINKING_MODES
 
 # 1x1 transparent PNG: bytes only need to survive image_part (mock capture).
@@ -270,13 +270,25 @@ def run_task(
     thinking: str = "off",
     tool_state: dict | None = None,
     summarize=None,
+    cycle_memory: bool = True,
+    settle_until_stable_s: float | None = 8.0,
+    settle_quiet_s: float | None = 1.6,
+    settle_min_gradient: float | None = 4.5,
+    settle_poll_s: float | None = 0.9,
+    numbers_first_prompt: bool = True,
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
     ``thinking`` is the mode the live chat callable was built with (see
     provider.THINKING_MODES); it is recorded on every row so a run is never
     silently compared against a different thinking regime. Mock rows record
-    it too (the scripted provider ignores it).
+    it too (the scripted provider ignores it). The REPEAT-EXP-2 combo flags
+    (cycle-memory / settle-until-stable / numbers-first) pass through to
+    brain.run the same way cli run+voice pass them (defaults mirror the cli
+    product defaults: combo on at the tested settle params), and are recorded
+    per row for the same reason; note no current ablation enables per-action
+    frames, so cycle-memory and settle are inert here except in the header
+    trace - numbers-first is the flag that reaches the model.
     """
     if thinking not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
@@ -285,6 +297,9 @@ def run_task(
     )
     if tool_state is not None:
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
+    # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
+    # handed; the row sha must describe the prompt actually sent.
+    effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
     seen: list[list[dict]] = []
 
     def recording_chat(messages: list[dict]) -> str:
@@ -298,12 +313,18 @@ def run_task(
             "ablation": ablation.name,
             "provider": provider_name,
             "prompt_variant": ablation.prompt_variant,
-            "prompt_sha256": hashlib.sha256(system.encode()).hexdigest()[:12],
+            "prompt_sha256": hashlib.sha256(effective_system.encode()).hexdigest()[:12],
             "toolset": ablation.toolset,
             "initial_frame": ablation.initial_frame,
             "per_action_frames": ablation.per_action_frames,
             "thinking": thinking,
             "tools": tool_state is not None,
+            "cycle_memory": cycle_memory,
+            "settle_until_stable_s": settle_until_stable_s,
+            "settle_quiet_s": settle_quiet_s,
+            "settle_min_gradient": settle_min_gradient,
+            "settle_poll_s": settle_poll_s,
+            "numbers_first_prompt": numbers_first_prompt,
         }
         try:
             result = brain.run(
@@ -320,6 +341,12 @@ def run_task(
                 allowed_verbs=TOOLSETS[ablation.toolset],
                 answer_allowed=task.answer_allowed,
                 summarize=summarize,
+                cycle_memory=cycle_memory,
+                settle_until_stable_s=settle_until_stable_s,
+                settle_quiet_s=settle_quiet_s,
+                settle_min_gradient=settle_min_gradient,
+                settle_poll_s=settle_poll_s,
+                numbers_first_prompt=numbers_first_prompt,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
@@ -366,6 +393,12 @@ def run_all(
     thinking: str = "off",
     tool_state: dict | None = None,
     summarize=None,
+    cycle_memory: bool = True,
+    settle_until_stable_s: float | None = 8.0,
+    settle_quiet_s: float | None = 1.6,
+    settle_min_gradient: float | None = 4.5,
+    settle_poll_s: float | None = 0.9,
+    numbers_first_prompt: bool = True,
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -384,6 +417,12 @@ def run_all(
                     thinking=thinking,
                     tool_state=tool_state,
                     summarize=summarize,
+                    cycle_memory=cycle_memory,
+                    settle_until_stable_s=settle_until_stable_s,
+                    settle_quiet_s=settle_quiet_s,
+                    settle_min_gradient=settle_min_gradient,
+                    settle_poll_s=settle_poll_s,
+                    numbers_first_prompt=numbers_first_prompt,
                 )
             )
     return rows
