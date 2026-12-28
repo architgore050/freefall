@@ -17,6 +17,10 @@ Commands:
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
 
+Worked reply example (format example only — never copy these values):
+click 500 300
+wait 2
+
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step. Send a few commands, read the results, adjust.
@@ -60,6 +64,10 @@ Commands:
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
 
+Worked reply example (format example only — never copy these values):
+click 500 300
+wait 2
+
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
 - Work step by step. Send one or a few commands, read the results, adjust.
@@ -102,7 +110,9 @@ Complete tasks ONLY by calling the provided tools (click, scroll, type,
 press, open, wait, say, done) - never reply with plain-text command lines
 or prose explanations. After each tool result, decide the next call; send
 ``done`` only when the task is actually complete, and say in its summary
-what actually happened, including failures.
+what actually happened, including failures. For example, to click at
+(500, 300) on the 0-1000 grid you would call the click tool once with
+x=500 and y=300 (format example only — never copy these values).
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
@@ -132,7 +142,9 @@ Complete tasks ONLY by calling the provided tools (click, scroll, type,
 press, open, wait, say, done) - never reply with plain-text command lines
 or prose explanations. After each tool result, decide the next call; send
 ``done`` only when the task is actually complete, and say in its summary
-what actually happened, including failures.
+what actually happened, including failures. For example, to click at
+(500, 300) on the 0-1000 grid you would call the click tool once with
+x=500 and y=300 (format example only — never copy these values).
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.

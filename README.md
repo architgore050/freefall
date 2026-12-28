@@ -100,6 +100,24 @@ strict; worst lenient targeting of the five). Thinking-off A (secondary):
 "96.4%, 0 parse errors" headline was thinking-off scored by the lenient regex
 parser and is superseded. Detail: `docs/EVAL-RESULTS.md` §2.
 
+Few-shot format variant (`bench.py quality --fewshot`, 2026-12-28; worked
+examples in the system prompt — adopted into the harness prompts, see
+`src/freefall/prompt.py`). Headline table above remains the pre-fewshot
+protocol; few-shot cells (same items/protocols per cell):
+
+| Cell | Strict acc | Lenient acc | Parse errors |
+|---|---|---|---|
+| A thinking OFF + fewshot | **93.1%** (285/306) | 96.7% | 11 (was 37) |
+| F thinking OFF + fewshot | **88.6%** (271/306) | 91.2% | 24 (was 159 strict) |
+| F thinking ON (template default) + fewshot | 73.9% (226/306) | 73.9% | 0 (was 57) |
+| F low + fewshot | 68.6% (210/306) | 68.6% | 0 (no prior baseline) |
+
+Parse errors across the three baseline cells fell 253 → 35 (-86%) with no
+strict-accuracy drop (A-off +7.8 pts, F-off +43.5 vs strict-from-raws 45.1%,
+F-on +5.9). F-medium is unsupported by the Basalt Qwen4 template (efforts are
+xhigh/high/low/none; its dialect maps medium→high) — recorded, not faked.
+Raw: `engines/results/A-eval-fewshot20261226/`.
+
 ### Latency - 30-step agent protocol (32K ctx, 1080p image per step)
 
 Headline = profile A **thinking ON** (template default, 4096-token cap):

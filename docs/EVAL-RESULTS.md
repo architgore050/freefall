@@ -109,6 +109,37 @@ higher-precision reference on the same items (exact McNemar; gate now strict).
 Full bodies: `engines/results/A-eval-fix20261225/quality-*-fix20261225*`,
 `engines/results/A-eval-20261223/` (v1), `engines/results/A-quality/REPORT.md`.
 
+**Few-shot format variant (2026-12-28, ADOPTED into harness prompts).**
+`bench.py quality --fewshot` (bench `c1683ff`, default OFF) adds 3 worked
+examples (icon / text field / button → one-line `{"x": int, "y": int}`) to
+the grounding system prompt. Same items/protocols as each cell's baseline
+(F-off baseline strict recomputed from saved raws with the bench strict
+parser: 45.1%, 159 strict parse errors — the old summary's "4 parse errors"
+was lenient-era counting). Raw: `engines/results/A-eval-fewshot20261226/`
+(+ `fewshot-verdict.json`).
+
+| Cell (+ fewshot) | Strict acc | Lenient acc | Parse errors | Baseline strict / PE |
+|---|---|---|---|---|
+| A thinking OFF | **93.1%** (285/306) | 96.7% | 11 | 85.3% / 37 |
+| F thinking OFF | **88.6%** (271/306) | 91.2% | 24 | 45.1% / 159 (strict-from-raws) |
+| F thinking ON (template default) | 73.9% (226/306) | 73.9% | 0 | 68.0% / 57 |
+| F low | 68.6% (210/306) | 68.6% | 0 | never run |
+
+Pre-registered ADOPT criteria met: total parse errors across the three
+baseline cells 253 → 35 (**-86%**, criterion ≥50%) and no cell's strict
+accuracy dropped (A-off +7.8, F-off +43.5, F-on +5.9 pts). Caveats: F-on
+lenient targeting fell 79.7% → 73.9% (strict rose via PE elimination) and
+Basalt decode is nondeterministic run-to-run at temperature 0 (smoke5 vs
+full F-on differ on all 5 shared items), so F deltas carry that noise.
+**F-medium was not run as a distinct effort**: Basalt Qwen4
+`supported_efforts=[xhigh, high, low, none]` and its dialect maps client
+`medium` → `high` (`engines/src/basalt/serve/models/qwen4.py:206-209`); the
+aliased run is preserved in `F-medium-fewshot-aliased-to-high/` and recorded
+in `F-medium-fewshot-UNSUPPORTED.json`, excluded from the verdict. The
+harness prompts now carry the equivalent concise format example
+(`src/freefall/prompt.py`: SYSTEM/SYSTEM_LIVE worked block, SYSTEM_TOOLS(_LIVE)
+prose example; prompt_sha changed accordingly, tests compute it dynamically).
+
 ## 3. Latency — 30-step agent protocol (profile A, 32K ctx)
 
 Protocol (FIX-RUNNER corrected): **headline = thinking ON at the
