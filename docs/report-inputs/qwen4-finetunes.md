@@ -161,6 +161,86 @@ suites only; (b) LR/epochs unreported; (c) contamination care unstated;
 MAI-UI fail criteria 1–3 on absence of evidence (and are the wrong class
 under the redirect in any case).
 
+## Conversion to Basalt NVFP4 (user directive, 2026-12-28)
+
+Route: Basalt's CPU least-squares NVFP4 conversion from the BF16 checkpoint
+(`tools/convert/convert.py --checkpoint`, routed experts → NVFP4 via
+`nvfp4_quantize`: per-16 UE4M3 scale of least squared error; dense projections
+→ Q6_K/Q8_0 least-squares). The binary distribution
+(`engines/gsalt/basalt-v0.10.0-linux-x64`) ships no converter; the source tree
+`engines/src/basalt` (jesdga95/basalt @ a4cfc94) has it.
+
+**Memory audit finding:** upstream already streams boundedly per tensor
+(header-only index, memmap/fromfile slices, `VALUES_PER_JOB` chunks; the 113.7 GB
+checkpoint is never resident). The blocker is *disk*, not RAM: the ~31.7 GiB
+NVFP4 pack partial cannot coexist with the complete BF16 tree (~26 GiB free
+after download). So the fork adds per-shard staging rather than rewriting the
+quantizers:
+
+- **Fork:** `~/projects/ai-stack/engines/src/basalt-fork` (copy of upstream with
+  history; remote `upstream` = https://github.com/jesdga95/basalt; branch
+  `streaming-bf16-convert`; commit **`11e8126`** "Add streaming BF16->NVFP4
+  conversion for Qwen4-MoE checkpoints"; nothing pushed). New file
+  `tools/convert/qwen4_bf16_stream.py` + `test_qwen4_bf16_stream.py` + README
+  section "Fork addition". No upstream code modified.
+- **Design:** `plan` (headers only; pre-stages vision mmproj/text_vocab, MTP
+  experts/index, shard fingerprints) → `stage` per shard (upstream quantization
+  jobs per tensor into `<shard>.frag` + sha256 manifest; BF16 shard deleted
+  only after frag verification, logged) → `assemble` (upstream Job/ModelWriter
+  in upstream section order, `ModelFile.verify()` on every section). Disk guard:
+  pauses (exit 3) below 8 GiB free, resumable by re-running. Workers default 4.
+- **RAM design/bound:** one tensor/job at a time; largest transient is the
+  embedding-sized dense tensor through `CheckpointDense.bytes` (~1 GB BF16 →
+  a few GiB transient), far under the 20 GiB target. Measured only on the tiny
+  fixture so far (50 MB RSS under `/usr/bin/time -v`); full-model RSS to be
+  measured with `/usr/bin/time -v` at conversion time.
+- **Tests (run 2026-12-28):** fork test passes — on tiny BF16-experts and
+  fused-experts fixtures the streamed pack's sections are **byte-identical to
+  upstream `convert.py --checkpoint`** (meta converter fields aside), shard
+  deletion + resume verified; upstream `test_checkpoint_qwen4moe.py` (35 tests)
+  still passes in the fork. Real-checkpoint scope validated on shard 0's header:
+  fused BF16 experts (`gate_up_proj`/`down_proj`), BF16 throughout, vision tower
+  present. Full-model e2e conversion is **not yet run** — blocked on download.
+
+**Exact conversion + serve commands (run when download completes):**
+
+```bash
+# 1) convert (streaming; deletes each BF16 shard only after its frag verifies)
+python3 ~/projects/ai-stack/engines/src/basalt-fork/tools/convert/qwen4_bf16_stream.py convert \
+  --checkpoint ~/models/skydive/agent-venus-35ba3b-bf16 \
+  --staging  ~/models/skydive/agent-venus-35ba3b-basalt.staging \
+  --out      ~/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt \
+  --name Agent-Venus-35BA3B --workers 4 --delete-source
+#    (target dir must exist; --delete-source off = keep BF16 shards, needs ~34 GB more disk)
+
+# 2) verify pack metadata + section hashes (assemble already verifies; re-check standalone)
+python3 - <<'PY'
+import sys; sys.path.insert(0,"/home/archit-gore/projects/ai-stack/engines/src/basalt-fork/tools")
+from model_file import ModelFile
+mf = ModelFile("/home/archit-gore/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt", one_file=True)
+print(mf.names()); print([n for n in mf.names() if not mf.verify(n)])
+PY
+
+# 3) GPU smoke-serve — SKIPPED per GPU HOLD (user, 2026-12-28): user needs the GPU for another
+#    project; do NOT serve/smoke-test or run evals on this pack. When the user gives explicit GPU
+#    go-ahead (tracked in TODO.md), serve under the latency lock and restore profile A after:
+#      exec 9>~/projects/ai-stack/logs/.latency-measure.lock; flock -n 9 || exit 1
+#      PACK=~/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt \
+#        bash ~/projects/ai-stack/engines/gsalt/serve-qwen4.sh   # basalt serve <pack> --kv int8 --max-context 32768 --ple-io direct --vision dynamic --port 8080
+#      curl -s http://127.0.0.1:8080/v1/models
+```
+
+Output pack path: `~/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt`
+(expected ~31.7 GiB / 34 GB decimal, like the raw Qwen4 pack; not yet produced).
+
+**Download status at last check (2026-12-28):** 3.84 GB / 113.68 GB = **3.38%**,
+~0.86 MB/s average → **~35 h remaining** (30–38 h at 0.8–1.0 MB/s). Conversion
+cannot start until the BF16 tree is complete (headers of all 141 shards are
+needed for planning). **GPU HOLD (user, 2026-12-28):** download + CPU-only
+conversion continue as planned; **no GPU serving/smoke/evals** — deliver
+pack-ready + verify commands, then stop. Eval suite runs later only on the
+user's explicit GPU go-ahead (TODO.md).
+
 ## Sources
 
 - Agent-Venus: HF `inclusionAI/Agent-Venus-35BA3B` card + GitHub

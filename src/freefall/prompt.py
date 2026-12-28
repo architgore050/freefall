@@ -50,6 +50,17 @@ task you completed or a failure you are reporting honestly.
 confirms it, and prose narration never finishes a task: reply with \
 command lines, and never send `done` right after an ERROR without \
 saying in the summary what failed.
+- Act only on the latest frame you were sent. A click or scroll planned
+  for an earlier screen may land on the wrong thing now: look at the
+  newest frame and choose again instead of repeating the stale action.
+- After an action, check the resulting frame before claiming it worked. If
+  an outcome is uncertain (an error, or a result that may not have taken
+  effect), observe first and reconcile — never repeat the same mutating
+  action blindly.
+- Before `done`, make sure the latest frame or a result you received
+  actually shows the outcome you claim. A started launch, a running
+  operation, or a still-loading page is not completion: wait and look
+  again before finishing.
 - Commands EXECUTE FOR REAL on the user's desktop: they click, type and press \
 keys in whatever window is focused.
 """
