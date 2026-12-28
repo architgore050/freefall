@@ -11,6 +11,7 @@ user keeps control.
 from __future__ import annotations
 
 import asyncio
+import time
 
 from dbus_next import Variant
 
@@ -141,7 +142,7 @@ class Desktop:
     stream id and geometry are all the pointer needs).
     """
 
-    def __init__(self):
+    def __init__(self, on_timing=None):
         self._loop = asyncio.new_event_loop()
         self._conn: PortalConnection | None = None
         self._rd = None
@@ -149,6 +150,37 @@ class Desktop:
         self._stream: int | None = None
         self._origin = (0, 0)
         self.size = (0, 0)
+        # LATENCY-TOOL sub-tier (design §2 note / §4.3): diagnostic only.
+        # The canonical tool_exec_<verb>_ms is the brain-boundary duration;
+        # these per-D-Bus-call records are never summed with it. Each record
+        # is {"method", "tier": "total"|"portal_call", "ms", ...}; the
+        # "total" tier wraps a public method, "portal_call" one awaited
+        # Notify*/Request round-trip inside it.
+        self.timings: list[dict] = []
+        self._on_timing = on_timing
+
+    def _record_timing(self, method: str, tier: str, start_ns: int, **extra) -> dict:
+        record = {
+            "method": method,
+            "tier": tier,
+            "ms": round((time.monotonic_ns() - start_ns) / 1e6, 3),
+            **extra,
+        }
+        self.timings.append(record)
+        if self._on_timing is not None:
+            try:
+                self._on_timing(record)
+            except Exception:
+                pass  # a timing sink must never break input delivery
+        return record
+
+    async def _timed(self, method: str, coro, **extra):
+        """Await one portal round-trip, recording its duration (also on error)."""
+        t0 = time.monotonic_ns()
+        try:
+            return await coro
+        finally:
+            self._record_timing(method, "portal_call", t0, **extra)
 
     @property
     def origin(self) -> tuple[int, int]:
@@ -158,7 +190,11 @@ class Desktop:
     # -- lifecycle ---------------------------------------------------------
 
     def open(self) -> None:
-        self._run(self._open())
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._open())
+        finally:
+            self._record_timing("open", "total", t0, note="includes consent-wait in request:start")
 
     def close(self) -> None:
         if self._loop.is_closed():
@@ -175,41 +211,77 @@ class Desktop:
     # -- input -------------------------------------------------------------
 
     def move(self, x: float, y: float) -> None:
-        self._run(self._motion(x, y))
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._motion(x, y))
+        finally:
+            self._record_timing("move", "total", t0)
 
     def click(self, x: float, y: float, button: int = BTN_LEFT) -> None:
-        self._run(self._click(x, y, button))
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._click(x, y, button))
+        finally:
+            self._record_timing("click", "total", t0)
 
     def key(self, chord: str) -> None:
-        self._run(self._keys(key_events(chord)))
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._keys(key_events(chord)))
+        finally:
+            self._record_timing("key", "total", t0, chord=chord)
 
     def type_text(self, text: str) -> None:
-        self._run(self._type_text(text))
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._type_text(text))
+        finally:
+            self._record_timing("type_text", "total", t0, n_chars=len(text))
 
     def scroll(self, axis: int, delta: float) -> None:
         """NotifyPointerAxis: axis 0 = vertical, 1 = horizontal (HI-02)."""
-        self._run(self._scroll(axis, delta))
+        t0 = time.monotonic_ns()
+        try:
+            self._run(self._scroll(axis, delta))
+        finally:
+            self._record_timing("scroll", "total", t0, axis=axis, delta=float(delta))
 
     async def _motion(self, x: float, y: float) -> None:
-        await self._rd.call_notify_pointer_motion_absolute(
-            self._session, {}, self._stream, float(x - self._origin[0]), float(y - self._origin[1])
+        await self._timed(
+            "NotifyPointerMotionAbsolute",
+            self._rd.call_notify_pointer_motion_absolute(
+                self._session, {}, self._stream, float(x - self._origin[0]), float(y - self._origin[1])
+            ),
         )
 
     async def _click(self, x: float, y: float, button: int) -> None:
         await self._motion(x, y)
-        await self._rd.call_notify_pointer_button(self._session, {}, button, 1)
-        await self._rd.call_notify_pointer_button(self._session, {}, button, 0)
+        await self._timed(
+            "NotifyPointerButton", self._rd.call_notify_pointer_button(self._session, {}, button, 1), state=1
+        )
+        await self._timed(
+            "NotifyPointerButton", self._rd.call_notify_pointer_button(self._session, {}, button, 0), state=0
+        )
 
     async def _keys(self, events: list[tuple[int, int]]) -> None:
         for sym, state in events:
-            await self._rd.call_notify_keyboard_keysym(self._session, {}, sym, state)
+            await self._timed(
+                "NotifyKeyboardKeysym",
+                self._rd.call_notify_keyboard_keysym(self._session, {}, sym, state),
+                keysym=sym,
+                state=state,
+            )
 
     async def _type_text(self, text: str) -> None:
         for ch in text:
             await self._keys(char_events(ch))
 
     async def _scroll(self, axis: int, delta: float) -> None:
-        await self._rd.call_notify_pointer_axis(self._session, {}, axis, float(delta))
+        await self._timed(
+            "NotifyPointerAxis",
+            self._rd.call_notify_pointer_axis(self._session, {}, axis, float(delta)),
+            axis=axis,
+        )
 
     # -- session -----------------------------------------------------------
 
@@ -218,27 +290,36 @@ class Desktop:
         proxy = await self._conn.proxy(PORTAL, OBJECT)
         self._rd = proxy.get_interface(REMOTE_DESKTOP)
 
-        results = await self._conn.request(
-            self._rd,
-            "create_session",
-            options={"session_handle_token": Variant("s", self._conn.next_token())},
+        results = await self._timed(
+            "request:create_session",
+            self._conn.request(
+                self._rd,
+                "create_session",
+                options={"session_handle_token": Variant("s", self._conn.next_token())},
+            ),
         )
         self._session = _handle(results, "session_handle")
-        await self._conn.request(
-            self._rd,
-            "select_devices",
-            self._session,
-            options={"types": Variant("u", DEVICE_KEYBOARD | DEVICE_POINTER)},
+        await self._timed(
+            "request:select_devices",
+            self._conn.request(
+                self._rd,
+                "select_devices",
+                self._session,
+                options={"types": Variant("u", DEVICE_KEYBOARD | DEVICE_POINTER)},
+            ),
         )
-        await self._conn.request(
-            proxy.get_interface(SCREENCAST),
-            "select_sources",
-            self._session,
-            options={
-                "types": Variant("u", SOURCE_MONITOR),
-                "multiple": Variant("b", False),
-                "cursor_mode": Variant("u", CURSOR_HIDDEN),
-            },
+        await self._timed(
+            "request:select_sources",
+            self._conn.request(
+                proxy.get_interface(SCREENCAST),
+                "select_sources",
+                self._session,
+                options={
+                    "types": Variant("u", SOURCE_MONITOR),
+                    "multiple": Variant("b", False),
+                    "cursor_mode": Variant("u", CURSOR_HIDDEN),
+                },
+            ),
         )
         # No restore-token persistence yet (audit F7 deferred in FIX-LANE):
         # a persisted ScreenCast restore token could skip the picker, but not
@@ -248,7 +329,10 @@ class Desktop:
         # cycle with the user present to approve. Do not fake it unattended.
         print(CONSENT_LINE, flush=True)
         print(PICKER_LINE, flush=True)
-        results = await self._conn.request(self._rd, "start", self._session, "")
+        results = await self._timed(
+            "request:start", self._conn.request(self._rd, "start", self._session, ""),
+            note="includes GNOME consent/picker wait",
+        )
         self._stream, self._origin, self.size = _first_stream(results)
         print(f"stream: node={self._stream} position={self._origin[0]}x{self._origin[1]} size={self.size[0]}x{self.size[1]}", flush=True)
 
