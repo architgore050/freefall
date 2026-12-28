@@ -1,5 +1,5 @@
 from freefall.commands import TOOLSETS, VERBS, WAIT_DEFAULT_S, WAIT_MAX_S, looks_like_keyname, parse
-from freefall.prompt import SYSTEM, SYSTEM_LIVE
+from freefall.prompt import SYSTEM
 
 
 def test_click():
@@ -241,4 +241,4 @@ def test_errored_done_does_not_stop_parsing():
 
 def test_prompt_teaches_press_not_type_a_key_name():
     sentence = "never type a key's name"
-    assert sentence in SYSTEM and sentence in SYSTEM_LIVE
+    assert sentence in SYSTEM

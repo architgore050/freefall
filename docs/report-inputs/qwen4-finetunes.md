@@ -17,6 +17,16 @@ they are directional, not directly subtractable.
 Host facts checked 2026-12-28: RTX 5080-class **16,303 MiB VRAM**, 30 GiB RAM,
 disk **134 GB free** on `/` (re-checked; task context said ~170 GB earlier).
 
+> **REDIRECT UPDATE (user, 2026-12-28, supersedes the ≤15 GB / GGUF framing
+> below):** the user wants a **Qwen4 fine-tune at high precision (original
+> BF16 weights)** because they will reformat to Basalt NVFP4 themselves later.
+> GGUF sizes / pre-conversion VRAM fit are **not** selection criteria (n-gram
+> inflation; raw Qwen4 not fitting VRAM before conversion is expected). The
+> GUI-Owl-1.5-8B GGUF download was stopped and its partial files deleted.
+> New target: **Agent-Venus-35BA3B BF16 originals** (see "Download record
+> (redirected)" + criteria matrix below). The original shortlist table is kept
+> for provenance; where it says GUI-Owl was "DOWNLOADED", read as superseded.
+
 ## Candidate table
 
 | # | Model (creator, date, license) | Base | Published creator scores (source) | Quant options + sizes (download) | Engine (creator / local fit) | 16 GB VRAM fit incl. mmproj |
@@ -43,7 +53,8 @@ UI-TARS lineage note: UI-TARS-1.5-7B (Qwen2.5-VL-7B, Apache-2.0, F32 safetensors
    and GGUF/llama.cpp at 16 GB would need untested CPU offload. **If the cap
    is lifted, the Basalt NVFP4 pack (33.83 GB, same engine as F) is the
    single most promising swap** — it removes the offload unknown.
-2. **GUI-Owl-1.5-8B-Instruct — DOWNLOADED (top feasible).** Only candidate
+2. **GUI-Owl-1.5-8B-Instruct — download superseded/deleted by redirect (see
+   addendum + Download record).** Only candidate
    with *both* desktop end-to-end (OSWorld-Verified 52.3, WindowsAA 31.7)
    *and* creator grounding at scale (SSv2 93.7, SSP 71.1 single-pass) in the
    8B/≤15 GB/llama.cpp envelope, MIT licence. Instruct (not Thinking —
@@ -82,19 +93,73 @@ UI-TARS lineage note: UI-TARS-1.5-7B (Qwen2.5-VL-7B, Apache-2.0, F32 safetensors
   OSWorld 85.2/80.8. Creator OSWorld ≠ local ScreenSpot; measure #2 before
   trusting any row above.
 
-## Download record
+## Download record (redirected)
 
-- **Downloaded:** `~/models/skydive/G-guiowl15-8b/` —
-  `GUI-Owl-1.5-8B-Instruct.Q6_K.gguf` (6,725,900,960 B) +
-  `GUI-Owl-1.5-8B-Instruct.mmproj-f16.gguf` (1,159,029,952 B) from
-  mradermacher/GUI-Owl-1.5-8B-Instruct-GGUF (MIT), total 7,884,930,912 B
-  ≤15 GB. Resumable `curl -C -`, log `logs/guiowl-download.log`.
-  **Not served / not smoke-tested** (another lane owns :8080).
-  Byte sizes verified against HF tree API at completion (see SETUP_LOG entry
-  appended by this lane for the verified sizes).
-- **Not downloaded:** Agent-Venus (all artifacts >15 GB — see #1);
-  MAI-UI-8B (second-choice; max-2 cap kept in reserve, GUI-Owl was the
-  desktop-evidence pick).
+- **GUI-Owl download STOPPED & DELETED (user redirect):** curl killed,
+  `~/models/skydive/G-guiowl15-8b/` partials (~24 MB+) removed and verified
+  absent. Rationale (user): 8B GGUF was the wrong class — target is a Qwen4
+  fine-tune at original precision for later Basalt NVFP4 reformatting by the
+  user; GGUF size/VRAM-fit are not criteria.
+- **Agent-Venus chosen — selection justified against the criteria matrix
+  below:** direct Qwen4-35B-A3B fine-tune; strongest retention evidence in
+  the shortlist (creator-measured vs identical base on 20 capability +
+  11 safety benchmarks); billion-token-scale training data (LR unreported —
+  see matrix caveats); mature artifacts (paper, GitHub benchmark/efficiency
+  CSVs, honest action-space caveat).
+- **Repo (verified exact, public/not gated):**
+  `inclusionAI/Agent-Venus-35BA3B` @ commit
+  `b462b7c093d38d35e2fb877cf90a160667fc4a34`, Apache-2.0, created 2026-12-22.
+  No publisher FP8 repo exists under `inclusionAI/` (author search returns
+  only the BF16 35BA3B + 125BA6B repos); community NVFP4/Basalt packs are
+  *already-quantized* artifacts, wrong starting point for user reformatting.
+- **Precision choice + disk math:** publisher **BF16 originals** —
+  166 files, **113,676,521,681 B total** (141 safetensors shards;
+  56,823,261,843 params incl. the ~20B n-gram table, BF16;
+  `totalFileSize=113,646,871,661` per HF metadata). This is larger than the
+  redirect's ~75 GB estimate (which assumed 35B×2B) because Qwen4-35B
+  carries the n-gram table. Disk at launch: **132 GiB free** → BF16
+  (105.9 GiB) fits with **~26 GiB headroom**; download script aborts if free
+  space drops below 3 GiB. FP8 fallback not taken: no publisher FP8 artifact
+  exists, and precision loss before user-side NVFP4 conversion would be
+  double-quantization.
+- **Downloading (background, resumable):**
+  `~/models/skydive/agent-venus-35ba3b-bf16/` via
+  `logs/agent-venus-download.sh` (`curl -L --http1.1 --retry-all-errors -C -`
+  per file, skip-if-size-matches, manifest at
+  `agent-venus-35ba3b-bf16/manifest.json` with per-file sizes + Git-LFS
+  SHA-256 oids from the HF tree API; publisher provides no SHA256SUMS file,
+  so LFS oids are the hash source — verified per file after download, size
+  only for the 22 small non-LFS files). Log: `logs/agent-venus-download.log`.
+  At ~1 MB/s hostel Wi-Fi this is a many-hour resumable transfer; it is
+  **in progress, not complete**, at time of writing.
+  **Not served / not smoke-tested** (another lane owns :8080; no GPU use).
+- **Not downloaded:** GUI-Owl (deleted, above); MAI-UI-8B / others (8B class
+  rejected by redirect rationale).
+
+## Criteria matrix — top-3 vs post-training quality checklist (user criteria)
+
+Evidence from each creator's paper/card/GitHub (checked 2026-12-28).
+"FP" = full fine-tune. Absence of a term in a paper is reported as such.
+
+| Criterion | Agent-Venus-35BA3B (Qwen4-35B-A3B) | GUI-Owl-1.5-8B-Instruct (Qwen3-VL-8B) | MAI-UI-8B (Qwen3-VL-8B) |
+|---|---|---|---|
+| 1. Intelligence-retention evidence | **Strong (broad, not academic):** creator measured vs identical base on **20 capability benchmarks — beats Qwen4 base on 19, ties WebArena-Verified; mean 64.3 vs 57.3** — plus 11 safety + token-efficiency tables (card/paper §5). ⚠️ No MMLU/GPQA/HumanEval/MATH suite found (0 hits in paper); retention is agentic-suite retention, not classic academic retention. Held-out perplexity mentioned qualitatively for Stage-3 replay design. | Weak: reports GUI/mobile/web suites only; no base-model retention comparison or general suite found ("retention" hits = in-context memory). | Weak: grounding/mobile suites only; no general-retention suite found. Data pipeline includes iterative rejection sampling + online RL (quality positive), but no retention measurement. |
+| 2. Training method (prefer LoRA/QLoRA) | **Full fine-tune** ("full-scale training", 3-stage mid-train→SFT→safety-annealing; no LoRA/QLoRA hits as method). Compensated by criterion-1 evidence per the user's rule. | Full FT + RL (MRPO) implied; no LoRA evidence found. | SFT + online RL; no LoRA evidence found. |
+| 3. Dataset scale vs LR stability | **Scale: very large** — mid-training up to **2B trainable tokens/domain × 4 domains**, SFT up to 1B/domain, safety annealing w/ capability replay (paper §4.2). ⚠️ LR schedule/epochs **not reported** (0 "learning rate" hits) — stability inferred from scale, not verified. | Trajectory datasets described qualitatively (virtual-env production, hard-case mining); no token/example counts or LR found in paper text checked. | Trajectory synthesis + rejection sampling described; counts/LR not found in text checked. |
+| 4. Creator maturity / honest reporting | **High:** arXiv report + GitHub `benchmarks/` CSVs (capability, efficiency), codebook, base-model head-to-head on headline metric, explicit caveat that default GUI action space may degrade perf, efficiency (token counts) reported alongside scores. ⚠️ No contamination discussion found (0 hits); benchmarks are public eval sets, training data from own Environment Engine. | Medium-high: full paper w/ per-size tables, honest Instruct-vs-Thinking splits (Thinking grounding collapse visible). No retention/base-delta reporting. | Medium-high: full paper, per-size tables (headline numbers are larger variants — easy to misread, but tables are honest). No retention reporting. |
+| 5. Expert checklist (curation/dedup/filtering/contamination) | **Strongest in set:** Environment/Harness/Curation engines; adversarially verified executable tasks; joint utility–safety verification per trajectory; **action-level loss masking** (bad turns masked, recovery kept); **prefix deduplication**; turn-level supervision; capability replay to prevent forgetting/over-refusal. ⚠️ Eval-contamination care not stated. | Moderate: hard-case-aligned supervision, multi-agent/framework data, virtual-env trajectory production; dedup/filtering detail thin. | Moderate: iterative rejection sampling, verifier-based task design, scalable RL envs; dedup/contamination detail thin. |
+
+**Verdict under the new criteria:** Agent-Venus **passes enough to proceed** —
+it fails criterion 2 literally (full-FT, not LoRA) but supplies exactly the
+compensating retention evidence criterion 2 demands, at a scale (criterion 3)
+where an aggressive LR would be unnecessary, with the most mature reporting
+(criterion 4) and curation discipline (criterion 5) in the shortlist.
+Residual risks to state plainly: (a) no classic academic retention suite
+(MMLU/GPQA-style) — general intelligence retention is evidenced on agentic
+suites only; (b) LR/epochs unreported; (c) contamination care unstated;
+(d) creator scores need Venus's 19-tool action space to transfer. GUI-Owl and
+MAI-UI fail criteria 1–3 on absence of evidence (and are the wrong class
+under the redirect in any case).
 
 ## Sources
 

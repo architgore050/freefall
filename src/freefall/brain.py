@@ -23,8 +23,6 @@ from .framediff import (
 from .prompt import (
     NUMBER_FIRST_RULES,
     SHORT_COMMAND_RULES,
-    SYSTEM,
-    SYSTEM_LIVE,
     TRAVERSAL_RULES,
     build_system,
     task_message,
@@ -411,7 +409,7 @@ def run(
     before any frame was sent is refused and a captured frame is sent back
     instead (DryRun is exempt - it would silently redefine eval tasks).
 
-    ``system_prompt`` overrides the SYSTEM/SYSTEM_LIVE pick (the eval
+    ``system_prompt`` overrides the single central prompt pick (the eval
     harness's prompt ablation); ``allowed_verbs`` restricts the parser's
     toolset. Both default to the historical behavior.
 

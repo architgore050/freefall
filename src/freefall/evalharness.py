@@ -6,7 +6,8 @@ runtime (cli.run / voice) uses, scored against expected command sequences.
 
 Ablations change one block at a time and are reported separately:
 ``baseline`` (full prompt, full toolset, no initial frame),
-``minimal-prompt`` (prompt.build_system variant="minimal"),
+``minimal-prompt`` (dev-side MINIMAL_PROMPT below — the product has ONE
+central prompt; this ablation exists only to measure prompt contribution),
 ``restricted-tools`` (commands.TOOLSETS["restricted"] - no click),
 ``initial-frame`` (one captured frame attached to the task message).
 
@@ -29,6 +30,15 @@ from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  #
 from .dryrun import DryRun
 from .prompt import NUMBER_FIRST_RULES, build_system
 from .provider import THINKING_MODES
+
+# Dev-side ablation prompt ONLY (not a product variant): the tool ships ONE
+# central prompt (prompt.SYSTEM); this stripped prompt exists so evals can
+# measure how much the full prompt contributes. Moved here from prompt.py
+# in the single-prompt consolidation (2026-12-28).
+MINIMAL_PROMPT = """\
+You are Freefall, a Linux desktop agent. Reply with command lines only.
+Commands: click X Y, type "text", press KEY, open APP, wait [SECONDS], say TEXT, done SUMMARY.
+"""
 
 # 1x1 transparent PNG: bytes only need to survive image_part (mock capture).
 _FAKE_PNG = bytes.fromhex(
@@ -294,9 +304,12 @@ def run_task(
     """
     if thinking not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
-    system = build_system(
-        variant="tools" if tool_state is not None else ablation.prompt_variant
-    )
+    if tool_state is not None:
+        system = build_system(variant="tools")
+    elif ablation.prompt_variant == "minimal":
+        system = MINIMAL_PROMPT  # dev-side ablation only (see module docstring)
+    else:
+        system = build_system()
     if tool_state is not None:
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is

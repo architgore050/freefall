@@ -8,22 +8,28 @@ from freefall import brain, cli, evalharness, provider
 from freefall.commands import TOOLSETS, parse
 from freefall.dryrun import DryRun
 from freefall.live import Live
-from freefall.prompt import NUMBER_FIRST_RULES, SYSTEM, SYSTEM_LIVE, SYSTEM_MINIMAL, build_system
+from freefall.prompt import NUMBER_FIRST_RULES, SYSTEM, build_system
 
 NUMBERS_FIRST_SUFFIX = f"\n{NUMBER_FIRST_RULES}\n"
 
 
-def test_full_prompt_variants_are_the_historical_texts():
+def test_single_central_prompt_for_every_mode():
+    # One product prompt (2026-12-28 consolidation): live==dry==full text;
+    # tools swaps only the format line; minimal is dev-side (evalharness).
     assert build_system() == SYSTEM
-    assert build_system(live=True) == SYSTEM_LIVE
-    assert build_system(variant="minimal") == SYSTEM_MINIMAL
+    assert build_system(live=True) == SYSTEM
+    assert build_system(variant="tools") != SYSTEM
+    assert build_system(variant="tools").count("click X Y") >= 1  # shared body
+    with pytest.raises(ValueError):
+        build_system(variant="minimal")
     with pytest.raises(ValueError):
         build_system(variant="nope")
+    assert "Reply with command lines only" in evalharness.MINIMAL_PROMPT
 
 
 def test_full_prompts_teach_wait():
-    assert "wait [SECONDS]" in SYSTEM and "wait [SECONDS]" in SYSTEM_LIVE
-    assert "wait [SECONDS]" in build_system(variant="minimal")
+    assert "wait [SECONDS]" in SYSTEM
+    assert "wait [SECONDS]" in evalharness.MINIMAL_PROMPT
 
 
 def test_parse_toolset_rejects_click_but_keeps_the_rest():
@@ -95,7 +101,7 @@ def test_minimal_prompt_ablation_sends_the_minimal_prompt():
     row = evalharness.run_task(
         task, chat, ablation=evalharness.Ablation("minimal-prompt", prompt_variant="minimal")
     )
-    assert chat.seen[0][0]["content"] == SYSTEM_MINIMAL + NUMBERS_FIRST_SUFFIX
+    assert chat.seen[0][0]["content"] == evalharness.MINIMAL_PROMPT + NUMBERS_FIRST_SUFFIX
     assert row["prompt_sha256"] != evalharness.run_task(task, evalharness.mock_chat_factory(task))[
         "prompt_sha256"
     ]
