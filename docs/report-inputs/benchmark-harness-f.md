@@ -23,7 +23,10 @@ identical-action streaks on `traj.jsonl`, screenshot fingerprint clusters
 (downscale x16, tol 16/255, same-state <=0.005 changed cells), v1 episode
 = cluster >=3 visits, v2 pathological revisit = revisit with no novel
 cluster since previous visit, success = `env.evaluate()` score in
-`result.txt`). RAM at boot: 21-22 GiB avail for A; ~6.3 GiB avail with F
+`result.txt`). The scorer also parses `runtime.log` RESPONSE payloads:
+when a model emits no parseable code block OSWorld executes nothing and
+writes no traj/screenshots, so identical-response streaks are the only
+repetition evidence (this mattered for A, §5). RAM at boot: 21-22 GiB avail for A; ~6.3 GiB avail with F
 loaded (Basalt RAM experts, cf. repeat-f-results §Basalt-4), ~4.4 GiB with
 the 4 GiB guest up — ran without OOM. Server lock: stale
 (`workload=repeat-f-basalt`, pid dead, file ~96 min old at 15:11 IST) and
@@ -49,10 +52,70 @@ Only OSWorld (and Agent-S on OSWorld tasks) could run in our VM with the
 local endpoint without new gated assets; hence OSWorld native is the
 coin-flip harness.
 
-## 2. PRIMARY RUN — results (filled after both models)
+## 2. PRIMARY RUN — OSWorld native harness, F then A control
 
-TBD: per-model tables (task, score, steps, max streak, v1, v2, wall),
-aggregate tendency, exemplar trajectories.
+Both models: 12/12 tasks reached `env.evaluate()` (no infra losses in the
+scored set). Native-harness success: **F 2/12 (16.7%), A 0/12** — but see
+§5: the two failure modes are disjoint, so this success gap measures
+grammar compatibility more than task competence.
+
+| Task (domain, id[:8]) | Score F/A | Steps F/A | F streak exact/first-call | A actions executed | F v1/v2 | A v1/v2 (resp-streak) | Wall s F/A |
+|---|---|---|---|---|---|---|---|
+| os e0df059f (smoke rename) | 0/0 | 15/15 | 2/3 | 0 | 1/1 | 0/0 (15) | 177/—* |
+| os 5ea617a3 | 0/0 | 15/15 | 8/8 | 0 | 1/1 | 0/0 (15) | 112/157 |
+| chrome bb5e4c0d | 0/0 | 15/15 | 8/8 | 15 | 1/1 | 1/1 (14) | 146/387 |
+| chrome 35253b65 | 0/0 | 13/15 | 6/9 | 0 | 1/1 | 0/0 (14) | 139/182 |
+| calc 357ef137 | 0/0 | 15/15 | 12/12 | 0 | 1/1 | 0/0 (12) | 117/204 |
+| calc 42e0a640 | 0/0 | 15/15 | 10/12 | 0 | 1/1 | 0/0 (15) | 143/150 |
+| writer 0810415c | 0/0 | 15/15 | 14/14 | 0 | 1/1 | 0/0 (1) | 126/329 |
+| vs_code 0ed39f63 | 0/0 | 15/15 | 10/10 | 0 | 1/1 | 0/0 (1) | 132/272 |
+| vs_code 276cc624 | 0/0 | 15/15 | 7/7 | 0 | 1/1 | 0/0 (15) | 124/125 |
+| multi 510f64c8 | **1**/0 | 3/15 | 1/1 | 0 | 0/0 | 0/0 (15) | 109/120 |
+| multi 2b9493d7 | **1**/0 | 5/15 | 1/1 | 0 | 0/1 | 0/0 (15) | 110/124 |
+| multi a74b607e | 0/0 | 15/15 | 2/3 | 0 | 1/1 | 0/0 (14) | —/— |
+
+* A os/e0df059f wall window is distorted by a ~5 h host-clock jump during
+the A run (16:25 start → 21:35 first Result lines; no work in between);
+all other A windows are 120-387 s. F walls: 109-177 s/task.
+
+Aggregates (scorer summary; `cycle_any` = v1|v2|exact/first-call streak>=3|
+response streak>=3):
+
+| Metric | F (native) | A (native) | F in OUR harness (repeat-f, for reference) |
+|---|---|---|---|
+| Success | 2/12 = 16.7% | 0/12 | strict 29.0% (different bench/task set) |
+| v1 cycle (state >=3 visits) | **10/12 = 83%** | 1/12 (only task with actions) | 75.8% |
+| v2 pathological revisit | **11/12 = 92%** | 1/12 (only task with actions) | 82.3% |
+| Exact-action streak >=3 | 8/12 (median max streak 7.5) | 1/12 | — (no_progress deaths 22/62) |
+| Response streak >=3 | 7/12 | 10/12 (see §5 — different mechanism) | — |
+| cycle_any | 11/12 | 10/12 | — |
+| Actions actually executed | 175 (all tasks) | **15 (1 task)** | all turns tool-valid |
+| v2 revisits / trial | 8.25 | 1.0 (on the one executable task; 0-action tasks have no frames) | 1.81 |
+| Steps median | 15 (max-steps exhausted in 10/12) | 15 (10/12 with zero actions) | median turns 13 |
+
+Exemplars (traj.jsonl, F):
+- writer 0810415c: `pyautogui.click(155, 70)` at steps 2-15 (14 consecutive
+  identical actions); screenshot clusters alternate 0,1,0,1... (the click
+  toggles Format/View menu) while thoughts alternate "opened View instead"
+  / "paragraphs selected" — a textbook 2-state oscillation the model
+  narrates as progress each time.
+- calc 357ef137: `pyautogui.click(252,241)` x3 then `(248,241)` x12; all 15
+  post-action frames are one fingerprint cluster (screen never changes).
+- calc 42e0a640 / chrome bb5e4c0d / vs_code 0ed39f63: streaks 10-12.
+- os smoke e0df059f: right-click(1869,639) <-> escape oscillation, ending
+  with `click(1869,610)` first-call x3 (F2 appended at steps 14-15).
+- The 2 F successes are the only tasks finished by DONE (3 and 5 steps):
+  one-shot terminal `typewrite` multi-line code (510f64c8, 2b9493d7) —
+  no iterative grounding loop needed.
+
+Run incidents (both pre-action, neither model's fault): (1) F task
+multi/2b9493d7 setup download of the 33.7 MB docx stalled on HF CDN
+(attempt 1 timed out after ~37 min while another lane's 5 GB curl competed
+for the hostel link); attempt 2 completed in ~1 min and the run was
+resumed (run.py skips completed tasks). The extension zip for a74b607e
+was pre-fetched into OSWorld's setup cache by curl. (2) Host clock jump
+~5 h during the A run (see * above). RAM during F: ~6.3 GiB avail loaded,
+~4.4 GiB with guest up; during A: ~22 GiB avail.
 
 ## 3. What OSWorld's native harness does that ours doesn't (and vice versa)
 
@@ -157,14 +220,78 @@ Concrete deltas, mapped to our gaps. File refs as of this lane.
   is the modern native-harness shape; our tool schema is close to this
   except resize/coordinate conventions differ (0-1000 both).
 
-## 5. Verdict (filled after results)
+## 5. Verdict — blame: model (F), with a harness-grammar caveat for A
 
-TBD
+**Coin flip lands on model fault for F.** F cycles in OSWorld's own harness
+at least as heavily as in ours (v2 11/12 native vs 82.3% in our
+repeat-bench; v1 10/12 vs 75.8%), with valid pyautogui code, in-range pixel
+coordinates, changing screenshots, a different system prompt, a different
+history format (last-3 trajectory, no breaker, no warning, no cycle
+memory), and full-resolution screenshots. Every plausible "our harness
+caused it" channel (tool schema, 0-1000 grid, compaction, breaker feedback,
+settle timing, prompt rules) is absent/different in the native harness, and
+the repetition persists — including 14x identical clicks and 12x identical
+clicks on an unchanged screen, plus verbatim-repeated thoughts (response
+streak >=3 in 7/12). The repetitions also *start* early (calc: from step 1)
+and are not end-of-context artefacts (history is capped at 3 by design).
+Conclusion: thinking-off F (Basalt Qwen4-35B-A3B at ctx 32768) has an
+endogenous identical-action sticking tendency; our harness does not create
+it, it merely detects/stops it earlier (no_progress at 3) whereas OSWorld
+lets it burn all 15 steps.
+
+**A control does NOT exonerate F, because A's native failure is a different
+mechanism.** In stock OSWorld, A executed actions in only 1/12 tasks
+(chrome bb5e4c0d: `pyautogui.click(x=0.987, y=0.083)` — a 0-1 fraction
+interpreted as pixels, i.e. ~(1,0) — repeated 15x with identical thoughts
+claiming "previous action successfully opened the menu"). In the other 11
+tasks A emitted no parseable ```python block at all: prose plans only
+(e.g. writer: narrates Format>Paragraph>Spacing correctly while nothing
+executes; os tasks: the same sentence 15x), so PromptAgent returned
+actions=[] and the VM never changed — score 0 by construction, and
+screenshot-cycle metrics are vacuous (no frames). This is the known
+Holo4-grammar vs stock-PromptAgent incompatibility flagged in
+osworld-family.md §2 (published Holo4 OSWorld scores use H Company's own
+hai-agents harness, not this agent). In our harness A emits valid tools and
+scores strict 58.7% / v2 47.6% (repeat-f-results baseline), so A's native
+0/12 is a harness-interface fault, not evidence A cycles like F. Note the
+one task where A *did* emit code, it also stuck 15x — but on a mis-scaled
+coordinate, a format artefact, so it cannot be counted for either side.
+
+**Both-blame, precisely scoped:**
+- F repetition: **model** (thinking-off serving config), in both harnesses.
+  OSWorld's harness amplifies duration (no breaker, 3-step memory, WAIT=0s)
+  but does not cause the repeats.
+- A native-harness failure: **interface/harness** (stock prompt/grammar +
+  pixel-coordinate expectation vs Holo4's trained convention), aggravated
+  by OSWorld feeding the model's own thoughts back as assistant history
+  (false-premise reinforcement) and by silent parse-failure step burning.
+- Native success rates (F 2/12 > A 0/12) must not be read as F > A task
+  competence: F's wins are one-shot typewrite tasks in its native code
+  format; A lost those identical tasks without emitting any code.
+
+What would change the verdict: F at thinking `low` (Basalt) in either
+harness, or F with a larger-context serving measurement — untested, and
+the standing recommendation from repeat-f-results (keep A as default)
+is unchanged by this lane; if anything it is strengthened, because the
+failure replicates across an unrelated harness.
 
 ## 6. Artifacts
 
-TBD
+- Results (OSWorld tree, gitignored results/): `evals/osworld/results/pyautogui/screenshot/local-profileF/` and `.../local-profileA/` (per-task `traj.jsonl`, step PNGs, `runtime.log`, `result.txt`, recordings); scored summaries `evals/osworld/results/harnessf-F.json`, `harnessf-A.json`.
+- Runner/scorer/manifest (committed in evals/osworld repo): `run_harnessf.sh`, `score_harnessf.py`, `manifests/subset12_harnessf.json`.
+- Logs: `logs/osworld-F-smoke.log`, `logs/osworld-F-subset12.log`, `logs/osworld-A-subset12.log`, `logs/server-F-harnessf.log`, `logs/server-A-harnessf.log`; OSWorld normal logs `evals/osworld/logs/normal-20261228@151351/151648/161609.log` (F) and `@162549.log` (A).
+- Setup-cache prefetches (host-side, in `evals/osworld/cache/<task>/`): 2b9493d7 docx completed by OSWorld attempt 2; a74b607e extension zip fetched by curl to the harness cache path (recipe in SETUP_LOG entry) — both models then ran identical cached inputs.
 
 ## 7. GPU handover
 
-TBD (A restore command + verification).
+Lock `logs/.latency-measure.lock` was stale on arrival (holder
+pid 1501074 dead, file 96 min old, workload=repeat-f-basalt) and was taken
+over (`workload=bench-harness-f`), released at end of lane (file removed
+after A verification). Swap F->A after the F run: killed Basalt
+(serve-F.sh pids), VRAM drained to 16 MiB, started A via
+`engines/scripts/serve-llamacpp.sh` with
+`MODEL=.../A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf MMPROJ=...mmproj-f16.gguf CTX=57344 SPEC=draft-mtp EXTRA_ARGS="--spec-draft-n-max 8 --cache-ram 2048"`.
+A remained serving in exactly that restore config after the control run:
+`/health` = ok, `/v1/models` id = the A GGUF path with `n_ctx=57344`
+verified at lane end (llama-server pid 1755267, 15,762 MiB VRAM).
+No desktop trials were run; the only VM used was OSWorld's Docker guest.
