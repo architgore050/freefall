@@ -102,6 +102,69 @@ def _thinking_kwargs(mode: str) -> dict:
     return {"enable_thinking": True, "reasoning_effort": "xhigh" if mode == "on" else mode}
 
 
+def _ms(ns_delta: int) -> float:
+    """One monotonic_ns delta as milliseconds, rounded to 3dp (design §3)."""
+    return round(ns_delta / 1e6, 3)
+
+
+def _numeric(value) -> float | None:
+    """``value`` as a float when it is a real number, else None (never bool)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def _timings_record(
+    raw: dict,
+    *,
+    send_ns: int,
+    recv_ns: int,
+    client_prep_ms: float,
+    harness_http_ms: float,
+    retry_wait_ms: float,
+    attempts: int,
+) -> dict:
+    """The per-call latency inputs (latency-logging design §§1-5, provider segment).
+
+    ``timings``/``usage`` are copied verbatim from the server reply;
+    ``send_ns`` is the first attempt's monotonic send stamp and ``recv_ns``
+    the successful attempt's receive stamp - the pair brain uses for
+    ``idle_gap_ms(n) = (send_ns_n - recv_ns_{n-1}) / 1e6``. Server durations
+    are subtracted only from the harness *duration* ``harness_http_ms``
+    (residual), never from harness timestamps. Absent server fields stay
+    ``None`` (never 0), per the design's null-means-did-not-happen rule.
+    """
+    timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else None
+    usage = raw.get("usage") if isinstance(raw.get("usage"), dict) else None
+    prompt_ms = _numeric(timings.get("prompt_ms")) if timings else None
+    predicted_ms = _numeric(timings.get("predicted_ms")) if timings else None
+    residual = (
+        round(harness_http_ms - prompt_ms - predicted_ms, 3)
+        if prompt_ms is not None and predicted_ms is not None
+        else None
+    )
+    return {
+        "timings": timings,
+        "usage": usage,
+        "send_ns": send_ns,
+        "recv_ns": recv_ns,
+        "client_prep_ms": client_prep_ms,
+        "harness_http_ms": harness_http_ms,
+        "retry_wait_ms": retry_wait_ms,
+        "attempts": attempts,
+        "server_prompt_ms": prompt_ms,
+        "server_predicted_ms": predicted_ms,
+        "server_residual_ms": residual,
+        "prompt_n": timings.get("prompt_n") if timings else None,
+        "cache_n": timings.get("cache_n") if timings else None,
+        "predicted_n": timings.get("predicted_n") if timings else None,
+        "draft_n": timings.get("draft_n") if timings else None,
+        "draft_n_accepted": timings.get("draft_n_accepted") if timings else None,
+        "prompt_tokens": usage.get("prompt_tokens") if usage else None,
+        "completion_tokens": usage.get("completion_tokens") if usage else None,
+    }
+
+
 def _response(raw: dict) -> dict:
     """The raw reply, field for field: content, reasoning, tool calls, finish, usage."""
     choice = (raw.get("choices") or [{}])[0] or {}
@@ -130,6 +193,7 @@ def chat(
     thinking: str = "off",
     tools: list[dict] | None = None,
     on_usage=None,
+    on_timings=None,
     top_p: float | None = None,
     top_k: int | None = None,
 ) -> str | dict:
@@ -150,9 +214,21 @@ def chat(
     channel to actual context consumption, without changing the str/dict
     return shapes existing callers rely on. In tools mode the returned
     dict also carries ``usage``.
+
+    ``on_timings``, when given, is called once per successful call with one
+    latency record (see ``_timings_record``): the server's ``timings``
+    object verbatim (``prompt_ms``/``predicted_ms``/``prompt_n``/``cache_n``
+    /draft counts), ``usage``, harness-side monotonic stamps for this call
+    (``send_ns`` first attempt, ``recv_ns`` successful attempt), plus
+    ``client_prep_ms``, ``harness_http_ms`` (summed over attempts),
+    ``retry_wait_ms``, ``attempts`` and the derived
+    ``server_residual_ms``. The model-io log payload is unchanged (the
+    sidecar, not ``requests.jsonl``, carries timings in v1). In tools mode
+    the returned dict also carries ``timings``.
     """
     if retries < 0:
         raise ValueError(f"retries must be >= 0, got {retries}")
+    entry_ns = time.monotonic_ns()
     payload = {
         "model": model,
         "messages": messages,
@@ -173,19 +249,46 @@ def chat(
         payload["tool_choice"] = "auto"
     body = json.dumps(payload).encode()
     raw = None
+    first_send_ns: int | None = None
+    last_recv_ns: int | None = None
+    http_ns = 0
+    retry_wait_ns = 0
+    attempts = 0
     for attempt in range(retries + 1):
+        attempts = attempt + 1
+        send_ns = time.monotonic_ns()
+        if first_send_ns is None:
+            first_send_ns = send_ns
         try:
             raw = _post(f"{base_url.rstrip('/')}/chat/completions", body, timeout_s)
+            last_recv_ns = time.monotonic_ns()
+            http_ns += last_recv_ns - send_ns
             break
         except ProviderError as exc:
+            http_ns += time.monotonic_ns() - send_ns
             if model_log is not None:
                 model_log.write(turn, payload, {"error": str(exc)})
             if exc.retryable and attempt < retries:
+                wait_start_ns = time.monotonic_ns()
                 time.sleep(retry_delay_s)
+                retry_wait_ns += time.monotonic_ns() - wait_start_ns
                 continue
             raise
     if model_log is not None:
         model_log.write(turn, payload, _response(raw))
+    timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else None
+    if on_timings is not None:
+        on_timings(
+            _timings_record(
+                raw,
+                send_ns=first_send_ns,
+                recv_ns=last_recv_ns,
+                client_prep_ms=_ms(first_send_ns - entry_ns),
+                harness_http_ms=_ms(http_ns),
+                retry_wait_ms=_ms(retry_wait_ns),
+                attempts=attempts,
+            )
+        )
     if on_usage is not None:
         on_usage(raw.get("usage"))
     try:
@@ -197,5 +300,6 @@ def chat(
             "content": message.get("content") or "",
             "tool_calls": message.get("tool_calls") or [],
             "usage": raw.get("usage"),
+            "timings": timings,
         }
     return message.get("content") or ""
