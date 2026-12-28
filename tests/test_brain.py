@@ -1172,3 +1172,82 @@ def test_blind_first_click_guard_is_live_only(tmp_path: Path, monkeypatch):
     # DryRun: exempt - the click executes (eval tasks keep their semantics).
     result, executed = run_case(live=False)
     assert result.done and executed == ["click", "done"]
+
+
+def _lat_records(path: Path):
+    import json
+
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def test_latency_sidecar_derived_with_brain_segments(tmp_path: Path):
+    replies = ['open calculator\ntype "2+2"', 'done "ok"']
+    seen, execute = recorder()
+    result = brain.run("compute", scripted(replies), execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    assert result.done_claimed
+    lat = tmp_path / "t.latency.jsonl"
+    assert brain.latency_path_for(tmp_path / "t.jsonl") == lat
+    records = _lat_records(lat)
+    assert records[0]["kind"] == "header" and records[0]["v"] == 1
+    turns = [r for r in records if r["kind"] == "turn"]
+    assert [t["turn"] for t in turns] == [1, 2]
+    t1 = turns[0]
+    assert t1["harness_parse_ms"] is not None
+    assert t1["harness_http_ms"] is not None  # brain fallback around chat
+    assert t1["settle_ms"] is None and t1["capture_ms"] is None  # absent != 0
+    assert t1["compact_ms"] is not None and t1["harness_queue_wait_ms"] is not None
+    assert [c["verb"] for c in t1["commands"]] == ["open", "type"]
+    assert all(c["executed"] and c["tool_exec_ms"] is not None for c in t1["commands"])
+    assert t1["total_turn_wall_ms"] is not None and t1["unaccounted_ms"] is not None
+    assert abs(t1["unaccounted_ms"]) < 50  # partition sanity (scripted chat)
+    assert turns[1]["idle_gap_ms"] is not None
+    assert turns[1]["commands"][0]["verb"] == "done"
+
+
+def test_latency_turn0_and_settle_capture_segments(tmp_path: Path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = [write_png(tmp_path / f"f{i}.png", color=(i * 10, 0, 0)) for i in range(3)]
+    it = iter(frames)
+    replies = iter(["click 10 10", 'done "ok"'])
+    brain.run(
+        "t", lambda m: next(replies), lambda cmd: "ok", max_turns=3,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(it),
+        settle_until_stable_s=None, settle_s=0.01,
+    )
+    turns = [r for r in _lat_records(tmp_path / "t.latency.jsonl") if r["kind"] == "turn"]
+    assert turns[0]["turn"] == 0 and turns[0]["capture_n"] == 1 and turns[0]["send_ns"] is None
+    assert turns[1]["settle_ms"] is not None and turns[1]["capture_n"] == 1
+    assert turns[1]["capture_ms"] is not None and turns[1]["history_ms"] is not None
+
+
+def test_latency_provider_timings_copied_verbatim(tmp_path: Path):
+    import time as _time
+
+    def chat(messages, on_usage=None, on_timings=None):
+        if on_timings is not None:
+            now = _time.monotonic_ns()
+            on_timings({
+                "send_ns": now, "recv_ns": now + 5_000_000,
+                "client_prep_ms": 0.25, "harness_http_ms": 4.5, "attempts": 1,
+                "retry_wait_ms": 0, "server_prompt_ms": 2.0, "server_predicted_ms": 1.5,
+                "prompt_n": 10, "cache_n": 3, "predicted_n": 4,
+                "draft_n": 5, "draft_n_accepted": 4, "prompt_tokens": 13,
+            })
+        return 'done "ok"'
+
+    brain.run("t", chat, lambda cmd: "ok", max_turns=2, trace_path=tmp_path / "t.jsonl")
+    turn = [r for r in _lat_records(tmp_path / "t.latency.jsonl") if r["kind"] == "turn"][0]
+    assert turn["server_prompt_ms"] == 2.0 and turn["server_predicted_ms"] == 1.5
+    assert turn["server_residual_ms"] == 1.0  # 4.5 - 2.0 - 1.5
+    assert turn["prompt_n"] == 10 and turn["cache_n"] == 3 and turn["prompt_tokens"] == 13
+    assert turn["harness_http_ms"] == 4.5 and turn["client_prep_ms"] == 0.25
+
+
+def test_latency_explicit_path_and_no_trace(tmp_path: Path):
+    # Explicit path works with no trace; no path at all changes nothing.
+    out = tmp_path / "custom.latency.jsonl"
+    result = brain.run(
+        "t", scripted(['done "ok"']), lambda cmd: "ok", max_turns=2, latency_path=out,
+    )
+    assert result.done_claimed
+    assert [r["kind"] for r in _lat_records(out)] == ["header", "turn"]

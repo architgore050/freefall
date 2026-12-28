@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import os
 import sys
 import time
@@ -98,6 +99,8 @@ class _Session:
         stamp = time.strftime("%Y%m%dT%H%M%S")
         self.trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
         self.trace.parent.mkdir(parents=True, exist_ok=True)  # brain trace needs it; DryRun did this in dry mode
+        _lat = getattr(args, "latency_path", None)
+        self.latency_path = Path(_lat) if _lat else brain.latency_path_for(self.trace)
         frames = Path("runs") / "frames" / stamp
         self.model_log = ModelLog(run_id=stamp)
         # Computer I/O backend (computer.py): host (default) = this desktop
@@ -118,9 +121,14 @@ class _Session:
         self.capture = capture
 
         calls = {"n": 0}
+        _prov_params = inspect.signature(provider.chat).parameters
+        _prov_accepts_timings = "on_timings" in _prov_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
+        )
 
-        def chat(messages: list[dict], on_usage=None):
+        def chat(messages: list[dict], on_usage=None, on_timings=None):
             calls["n"] += 1
+            _kw = {"on_timings": on_timings} if on_timings is not None and _prov_accepts_timings else {}
             return provider.chat(
                 self.base_url,
                 args.model,
@@ -135,6 +143,7 @@ class _Session:
                 top_k=getattr(args, "top_k", None),
                 tools=tool_schemas() if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
+                **_kw,
             )
 
         self.chat = chat
@@ -182,6 +191,7 @@ class _Session:
             f"max_tokens={self.args.max_tokens} thinking={self.args.thinking} mode={mode} observe={getattr(self.args, 'observe', False)}"
         )
         print(f"trace: {self.trace}")
+        print(f"latency: {self.latency_path}")
         print(f"model io: {self.model_log.path}")
 
     def close(self) -> None:
@@ -226,6 +236,13 @@ def _run(args: argparse.Namespace) -> int:
             session.execute,
             max_turns=args.max_turns,
             trace_path=session.trace,
+            latency_path=session.latency_path,
+            latency_header={
+                "model": args.model,
+                "base_url": session.base_url,
+                "thinking": args.thinking,
+                "computer": session.computer_kind,
+            },
             capture=session.capture if (session.live_effective or args.observe) else None,
             # HI-16: initial_frame omitted (None) - default-on with capture.
             live=session.live_effective,
@@ -342,17 +359,25 @@ def _evalharness(args: argparse.Namespace) -> int:
         print(f"freefall evalharness: unknown ablation(s) {unknown} (want {sorted(known)})", file=sys.stderr)
         return 2
     ablations = tuple(known[n] for n in names) if names else evalharness.ABLATIONS
+    latency_path = Path(args.latency_out) if getattr(args, "latency_out", None) else None
 
     if args.live:
         base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
         stamp = time.strftime("%Y%m%dT%H%M%S")
+        if latency_path is None:
+            latency_path = Path("runs") / f"{stamp}-evalharness.latency.jsonl"
         model_log = ModelLog(run_id=f"{stamp}-evalharness")
         frames_dir = Path("runs") / "frames" / f"{stamp}-evalharness"
         calls = {"n": 0}
         tool_state: dict = {"allowed": None}
+        _prov_params = inspect.signature(provider.chat).parameters
+        _prov_accepts_timings = "on_timings" in _prov_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
+        )
 
-        def chat(messages: list[dict], on_usage=None):
+        def chat(messages: list[dict], on_usage=None, on_timings=None):
             calls["n"] += 1
+            _kw = {"on_timings": on_timings} if on_timings is not None and _prov_accepts_timings else {}
             return provider.chat(
                 base_url,
                 args.model,
@@ -367,6 +392,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 top_k=getattr(args, "top_k", None),
                 tools=tool_schemas(tool_state["allowed"]) if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
+                **_kw,
             )
 
         model_log.session_start(
@@ -413,9 +439,19 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            latency_path=latency_path,
+            latency_header={
+                "model": args.model,
+                "base_url": base_url,
+                "thinking": args.thinking,
+                "computer": "dryrun",
+            },
         )
+        print(f"latency: {latency_path}")
         print(f"model io: {model_log.path}")
     else:
+        if latency_path is None:
+            latency_path = Path("runs") / f"evalharness-mock-{time.strftime('%Y%m%dT%H%M%S')}.latency.jsonl"
         tmp = Path("runs") / "evalharness-frames"
         rows = evalharness.run_all(
             evalharness.mock_chat_factory,
@@ -432,7 +468,9 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            latency_path=latency_path,
         )
+        print(f"latency: {latency_path}")
 
     out = Path(args.out) if args.out else Path("runs") / f"evalharness-{time.strftime('%Y%m%dT%H%M%S')}.jsonl"
     summary = evalharness.write_rows(rows, out)
@@ -525,6 +563,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
     eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (same flag/defaults as run/voice; --no-numbers-first-prompt for combo-off)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
+    eval_cmd.add_argument("--latency-out", help="latency sidecar JSONL path (default runs/<stamp>-evalharness.latency.jsonl; mock: runs/evalharness-mock-<stamp>.latency.jsonl)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")
     eval_cmd.set_defaults(fn=_evalharness)
 

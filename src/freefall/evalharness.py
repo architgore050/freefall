@@ -276,6 +276,8 @@ def run_task(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = True,
+    latency_path: Path | None = None,
+    latency_header: dict | None = None,
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
@@ -333,6 +335,8 @@ def run_task(
                 executor.run,
                 max_turns=max_turns,
                 capture=capture if ablation.needs_capture else None,
+                latency_path=latency_path,
+                latency_header=latency_header,
                 # Explicit booleans: False with capture present is the legal
                 # ablation (HI-16), not the library default-on.
                 initial_frame=ablation.initial_frame,
@@ -399,6 +403,8 @@ def run_all(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = True,
+    latency_path: Path | None = None,
+    latency_header: dict | None = None,
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -423,6 +429,8 @@ def run_all(
                     settle_min_gradient=settle_min_gradient,
                     settle_poll_s=settle_poll_s,
                     numbers_first_prompt=numbers_first_prompt,
+                    latency_path=latency_path,
+                    latency_header=latency_header,
                 )
             )
     return rows

@@ -5,8 +5,10 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import sys
 import time
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Protocol, runtime_checkable
 
@@ -310,6 +312,46 @@ def _drop_middle_after_summary(messages: list[dict], keep_turns: int) -> tuple[l
     return [*messages[:3], *messages[first_kept:]], first_kept - 3
 
 
+# --- latency sidecar (docs/report-inputs/latency-logging-design.md) -------
+# Brain owns: parse, per-command execute (around execute()), settle,
+# captures, observe ops, history build, queue-wait marks, compaction check.
+# Provider (other lane) owns send/recv + HTTP/server segments and reports
+# them via an optional ``on_timings`` chat callback (same inspect pattern as
+# ``on_usage``); when no provider timings arrive, brain falls back to its
+# own around-the-chat-call stamps so harness segments stay measurable.
+# Absent segments are null, never 0. Latency writes never break a turn.
+
+
+def latency_path_for(trace_path: Path | None) -> Path | None:
+    """Sidecar path derived from a trace path: ``<stem>.latency.jsonl``."""
+    if trace_path is None:
+        return None
+    trace_path = Path(trace_path)
+    if trace_path.name.endswith(".jsonl"):
+        return trace_path.with_name(trace_path.name[: -len(".jsonl")] + ".latency.jsonl")
+    return trace_path.with_name(trace_path.name + ".latency.jsonl")
+
+
+def _latency_run_id(path: Path | None) -> str:
+    name = path.name if path is not None else ""
+    for suffix in (".latency.jsonl", ".jsonl"):
+        if name.endswith(suffix):
+            return name[: -len(suffix)]
+    return time.strftime("%Y%m%dT%H%M%S")
+
+
+def _r3(value) -> float | None:
+    return round(float(value), 3) if value is not None else None
+
+
+def _ms(ns) -> float | None:
+    return _r3(ns / 1e6) if ns is not None else None
+
+
+def _lat_now() -> str:
+    return datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds")
+
+
 def _prompt_tokens_of(usage) -> int | None:
     """Actual prompt tokens from a server usage dict, or None."""
     if not isinstance(usage, dict):
@@ -328,6 +370,8 @@ def run(
     *,
     max_turns: int,
     trace_path: Path | None = None,
+    latency_path: Path | None = None,
+    latency_header: dict | None = None,
     capture: Callable[[], Path] | None = None,
     initial_frame: bool | None = None,
     per_action_frames: bool | None = None,
@@ -504,10 +548,260 @@ def run(
     turns: list[Turn] = []
     trace = trace_path.open("a") if trace_path else None
 
+    # Latency sidecar: explicit path wins, else derived from the trace.
+    started_ns = time.monotonic_ns()
+    effective_latency_path = Path(latency_path) if latency_path else latency_path_for(trace_path)
+    lat_fh = None
+    lat_errors = 0
+    lat_err_reported = False
+    if effective_latency_path is not None:
+        try:
+            effective_latency_path.parent.mkdir(parents=True, exist_ok=True)
+            lat_fh = effective_latency_path.open("a")
+        except OSError:
+            lat_fh = None
+            lat_errors += 1
+            lat_err_reported = True
+            print("freefall latency: sidecar unavailable; continuing without it", file=sys.stderr)
+
+    def _write_latency(entry: dict) -> None:
+        nonlocal lat_errors, lat_err_reported
+        if lat_fh is None:
+            return
+        try:
+            lat_fh.write(json.dumps(entry) + "\n")
+            lat_fh.flush()
+        except (OSError, TypeError, ValueError):
+            lat_errors += 1
+            if not lat_err_reported:
+                lat_err_reported = True
+                print("freefall latency: write failed; continuing without it", file=sys.stderr)
+
+    def _new_lat_seg() -> dict:
+        return {
+            "suppress": 0, "observe_ns": 0, "observe_n": 0,
+            "capture_ns": 0, "capture_n": 0, "capture_excl_ns": 0,
+            "exec_ns": 0, "settle_ns": 0, "settle_happened": False,
+            "history_ns": 0, "history_n": 0, "parse_ns": None,
+            "compact_start_ns": None, "compact_ns": None,
+            "send_ns": None, "recv_ns": None, "chat_call_ns": 0, "chat_calls": 0,
+            "provider_timings": None, "overflow_retried": False,
+            "cmd_entries": [], "prev_recv_ns": None, "prev_complete_ns": None,
+            "start_ns": time.monotonic_ns(), "emitted": False,
+        }
+
+    lat_cur: dict = {"seg": None}  # current turn's segment accumulator
+    prev_recv_ns: int | None = None
+    prev_turn_complete_ns: int | None = started_ns
+
+    def _charge_observe(seg: dict | None, start_ns: int) -> None:
+        if seg is not None:
+            seg["observe_ns"] += time.monotonic_ns() - start_ns
+            seg["observe_n"] += 1
+
+    def _timed_op(seg, fn, *args, **kwargs):
+        """Run an observe-bookkeeping op, charging it to observe_ms unless
+        an outer segment (parse/settle/history/compact/exec) owns the time."""
+        if seg is None or seg.get("suppress"):
+            return fn(*args, **kwargs)
+        _s = time.monotonic_ns()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _charge_observe(seg, _s)
+
+    def _timed_image_part(seg, png, **kwargs):
+        """image_part encode: always charged to observe_ms (design §2 #10),
+        even inside history build (history_ms subtracts this delta)."""
+        _s = time.monotonic_ns()
+        try:
+            return image_part(png, **kwargs)
+        finally:
+            _charge_observe(seg, _s)
+
+    def _timed_capture(seg, *, in_settle: bool = False):
+        assert capture is not None
+        _s = time.monotonic_ns()
+        try:
+            return capture()
+        finally:
+            if seg is not None:
+                _d = time.monotonic_ns() - _s
+                seg["capture_ns"] += _d
+                seg["capture_n"] += 1
+                if not in_settle:
+                    seg["capture_excl_ns"] += _d
+
+    def _timed_execute(seg, cmd: Command, entry: dict | None = None) -> str:
+        """Brain-boundary execute timing (canonical tool_exec_<verb>_ms for
+        every executor); entry is the parsed-command row, or created here
+        for synthetic say dispatches."""
+        if entry is None:
+            entry = {"verb": cmd.verb, "line": cmd.line, "executed": True, "tool_exec_ms": None}
+            if seg is not None:
+                seg["cmd_entries"].append(entry)
+        entry["executed"] = True
+        _s = time.monotonic_ns()
+        if seg is not None:
+            seg["suppress"] += 1
+        try:
+            return execute(cmd)
+        finally:
+            _d = time.monotonic_ns() - _s
+            entry["tool_exec_ms"] = _ms(_d)
+            if seg is not None:
+                seg["suppress"] -= 1
+                seg["exec_ns"] += _d
+
+    def _timed_history(seg, fn, *args, **kwargs):
+        if seg is None:
+            return fn(*args, **kwargs)
+        _s = time.monotonic_ns()
+        _obs0 = seg["observe_ns"]
+        seg["suppress"] += 1
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            seg["suppress"] -= 1
+            seg["history_ns"] += (time.monotonic_ns() - _s) - (seg["observe_ns"] - _obs0)
+            seg["history_n"] += 1
+
+    def _prov_get(prov: dict, key: str, *alts: str):
+        timings = prov.get("timings") if isinstance(prov.get("timings"), dict) else {}
+        usage = prov.get("usage") if isinstance(prov.get("usage"), dict) else {}
+        for name in (key, *alts):
+            if prov.get(name) is not None:
+                return prov[name]
+            if timings.get(name) is not None:
+                return timings[name]
+            if usage.get(name) is not None:
+                return usage[name]
+        return None
+
+    def _emit_server_call(seg, call_kind: str, turn_no: int) -> None:
+        prov = (seg or {}).get("provider_timings") or {}
+        if not prov:
+            return
+        _write_latency({
+            "v": 1, "kind": "server_call", "run_id": _latency_run_id(effective_latency_path),
+            "call_kind": call_kind, "turn": turn_no, "ts": _lat_now(),
+            "harness_http_ms": _r3(_prov_get(prov, "harness_http_ms")),
+            "attempts": _prov_get(prov, "attempts"),
+            "retry_wait_ms": _r3(_prov_get(prov, "retry_wait_ms")) or 0,
+            "server_residual_ms": _r3(_prov_get(prov, "server_residual_ms")),
+            "server_prompt_ms": _r3(_prov_get(prov, "server_prompt_ms", "prompt_ms")),
+            "server_predicted_ms": _r3(_prov_get(prov, "server_predicted_ms", "predicted_ms")),
+            "prompt_n": _prov_get(prov, "prompt_n"), "cache_n": _prov_get(prov, "cache_n"),
+            "predicted_n": _prov_get(prov, "predicted_n"),
+            "prompt_tokens": _prov_get(prov, "prompt_tokens"),
+            "completion_tokens": _prov_get(prov, "completion_tokens"),
+        })
+
+    def _emit_turn(turn_no: int, seg: dict | None, complete_ns: int | None = None) -> None:
+        nonlocal prev_recv_ns, prev_turn_complete_ns
+        if seg is None or seg.get("emitted"):
+            return
+        seg["emitted"] = True
+        if lat_cur.get("seg") is seg:
+            lat_cur["seg"] = None
+        if turn_no > 0 and not seg.get("chat_calls"):
+            return  # pre-send stop (wall/context): no turn was sent
+        complete = complete_ns or time.monotonic_ns()
+        prov = seg.get("provider_timings") or {}
+        send_ns = _prov_get(prov, "send_ns") or seg.get("send_ns")
+        recv_ns = _prov_get(prov, "recv_ns") or seg.get("recv_ns")
+        queue_wait_ms = _ms(send_ns - seg["prev_complete_ns"]) if send_ns is not None and seg.get("prev_complete_ns") is not None else None
+        idle_gap_ms = _ms(send_ns - seg["prev_recv_ns"]) if turn_no > 0 and send_ns is not None and seg.get("prev_recv_ns") is not None else None
+        total_ms = _ms(complete - send_ns) if send_ns is not None else _ms(complete - seg["start_ns"])
+        harness_http_ms = _prov_get(prov, "harness_http_ms")
+        if harness_http_ms is None and seg.get("chat_call_ns"):
+            harness_http_ms = seg["chat_call_ns"] / 1e6  # brain fallback (no provider lane)
+        harness_http_ms = _r3(harness_http_ms)
+        server_prompt_ms = _r3(_prov_get(prov, "server_prompt_ms", "prompt_ms"))
+        server_pred_ms = _r3(_prov_get(prov, "server_predicted_ms", "predicted_ms"))
+        residual_ms = _prov_get(prov, "server_residual_ms")
+        if residual_ms is None and harness_http_ms is not None and server_prompt_ms is not None and server_pred_ms is not None and prov:
+            residual_ms = harness_http_ms - server_prompt_ms - server_pred_ms
+        entries = [
+            {"verb": e.get("verb"), "line": e.get("line"), "executed": bool(e.get("executed")),
+             "tool_exec_ms": _r3(e.get("tool_exec_ms"))}
+            for e in seg.get("cmd_entries", [])
+        ]
+        exec_sum_ms = sum(e["tool_exec_ms"] for e in entries if e["tool_exec_ms"] is not None)
+        settle_ms = _ms(seg["settle_ns"]) if seg.get("settle_happened") else None
+        observe_ms = _ms(seg["observe_ns"]) if seg.get("observe_n") else None
+        history_ms = _ms(seg["history_ns"]) if seg.get("history_n") else None
+        parse_ms = _ms(seg["parse_ns"]) if seg.get("parse_ns") is not None else None
+        capture_excl_ms = _ms(seg["capture_excl_ns"]) if seg.get("capture_n") else 0.0
+        accounted = (
+            (_r3(_prov_get(prov, "client_prep_ms")) or 0.0) + (harness_http_ms or 0.0)
+            + (parse_ms or 0.0) + exec_sum_ms + (settle_ms or 0.0)
+            + (history_ms or 0.0) + (observe_ms or 0.0) + (capture_excl_ms or 0.0)
+        )
+        compact_ns = seg.get("compact_ns")
+        if compact_ns is None and seg.get("compact_start_ns") is not None:
+            compact_ns = complete - seg["compact_start_ns"]
+        _write_latency({
+            "v": 1, "kind": "turn", "run_id": _latency_run_id(effective_latency_path),
+            "turn": turn_no, "ts": _lat_now(),
+            "send_ns": send_ns, "recv_ns": recv_ns,
+            "idle_gap_ms": idle_gap_ms, "harness_queue_wait_ms": queue_wait_ms,
+            "compact_ms": _ms(compact_ns),
+            "client_prep_ms": _r3(_prov_get(prov, "client_prep_ms")),
+            "harness_http_ms": harness_http_ms,
+            "attempts": _prov_get(prov, "attempts") or (2 if seg.get("overflow_retried") else 1 if seg.get("chat_calls") else None),
+            "retry_wait_ms": _r3(_prov_get(prov, "retry_wait_ms")) or 0,
+            "server_residual_ms": _r3(residual_ms),
+            "server_prompt_ms": server_prompt_ms, "server_predicted_ms": server_pred_ms,
+            "prompt_n": _prov_get(prov, "prompt_n"), "cache_n": _prov_get(prov, "cache_n"),
+            "predicted_n": _prov_get(prov, "predicted_n"),
+            "draft_n": _prov_get(prov, "draft_n"), "draft_n_accepted": _prov_get(prov, "draft_n_accepted"),
+            "prompt_tokens": _prov_get(prov, "prompt_tokens") or usage_state.get("turn_prompt"),
+            "completion_tokens": _prov_get(prov, "completion_tokens"),
+            "harness_parse_ms": parse_ms,
+            "commands": entries,
+            "settle_ms": settle_ms,
+            "capture_ms": _ms(seg["capture_ns"]) if seg.get("capture_n") else None,
+            "capture_n": seg.get("capture_n") or 0,
+            "observe_ms": observe_ms, "history_ms": history_ms,
+            "total_turn_wall_ms": total_ms,
+            "unaccounted_ms": _r3(total_ms - accounted) if total_ms is not None and send_ns is not None else None,
+        })
+        if recv_ns is not None:
+            prev_recv_ns = recv_ns
+        prev_turn_complete_ns = complete
+
+    if effective_latency_path is not None:
+        _hdr = {
+            "v": 1, "kind": "header", "run_id": _latency_run_id(effective_latency_path),
+            "ts": _lat_now(), "mode": "live" if live else "dry-run", "live": live,
+            "trace_path": str(trace_path) if trace_path else None,
+            "task_sha256": hashlib.sha256(task.encode()).hexdigest(),
+            "n_ctx": context_tokens or None, "total_slots": None,
+            "settle_s": SETTLE_S if settle_s is None else settle_s,
+            "settle_until_stable_s": settle_until_stable_s,
+            "settle_quiet_s": SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s,
+            "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
+            "settle_min_gradient": settle_min_gradient,
+            "max_turns": max_turns, "max_wall_time_s": max_wall_time_s,
+            "compact_threshold_tokens": compact_threshold_tokens,
+            "context_tokens": context_tokens,
+        }
+        if latency_header:
+            for _k, _v in latency_header.items():
+                _hdr.setdefault(_k, _v)
+        _write_latency(_hdr)
+
     def record(entry: dict) -> None:
         if trace:
-            trace.write(json.dumps(entry) + "\n")
-            trace.flush()
+            _seg = lat_cur.get("seg")
+            _s = time.monotonic_ns() if _seg is not None and not _seg.get("suppress") else None
+            try:
+                trace.write(json.dumps(entry) + "\n")
+                trace.flush()
+            finally:
+                if _s is not None:
+                    _charge_observe(_seg, _s)
 
     result = BrainResult(done=False, summary=None, turns=turns, stopped="budget")
     prev_cmd_key: tuple[str, ...] | None = None
@@ -544,6 +838,11 @@ def run(
         usage_state["prev_prompt"] = usage_state["last_prompt"]
         usage_state["last_prompt"] = pts
         usage_state["turn_prompt"] = pts
+
+    def _note_timings(info) -> None:
+        seg = lat_cur.get("seg")
+        if seg is not None and isinstance(info, dict):
+            seg["provider_timings"] = dict(info)
 
     def _cycle_matches(turn_n: int, fp, digest) -> list[int]:
         """Earlier (non-consecutive, lag >= 2) turns whose frame is
@@ -606,8 +905,12 @@ def run(
         chat_accepts_usage = "on_usage" in _chat_params or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in _chat_params.values()
         )
+        chat_accepts_timings = "on_timings" in _chat_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _chat_params.values()
+        )
     except (TypeError, ValueError):
         chat_accepts_usage = False
+        chat_accepts_timings = False
 
     def spend_prose_turn(turn_n: int) -> bool:
         """Count one non-action turn; True when the prose budget is spent."""
@@ -666,10 +969,12 @@ def run(
         )
         if want_initial:
             assert capture is not None  # checked above
-            png = capture()
+            _seg0 = _new_lat_seg()
+            lat_cur["seg"] = _seg0
+            png = _timed_capture(_seg0)
             sent_frame = True
-            prev_frame_fp = frame_fingerprint(png)
-            prev_frame_digest = frame_digest(png)
+            prev_frame_fp = _timed_op(_seg0, frame_fingerprint, png)
+            prev_frame_digest = _timed_op(_seg0, frame_digest, png)
             if cycle_memory:
                 seen_frames.append((0, prev_frame_fp, prev_frame_digest))
             record({"kind": "frame", "path": str(png), "where": "initial"})
@@ -678,11 +983,16 @@ def run(
                 "content": [
                     {"type": "text", "text": task_message(task)},
                     {"type": "text", "text": "This is what the screen looks like right now."},
-                    image_part(png, scale=screenshot_scale),
+                    _timed_image_part(_seg0, png, scale=screenshot_scale),
                 ],
             }
+            _emit_turn(0, _seg0)
 
         for n in range(1, max_turns + 1):
+            seg = _new_lat_seg()
+            seg["prev_recv_ns"] = prev_recv_ns
+            seg["prev_complete_ns"] = prev_turn_complete_ns
+            lat_cur["seg"] = seg
             if max_wall_time_s and time.monotonic() - started > max_wall_time_s:
                 result.stopped = "wall_time"
                 result.summary = f"wall-clock budget {max_wall_time_s:.0f}s exhausted"
@@ -690,6 +1000,8 @@ def run(
                 return result
             # --- compaction check: BEFORE this request can overflow --------
             if compact_threshold_tokens and context_tokens:
+                seg["compact_start_ns"] = time.monotonic_ns()
+                seg["suppress"] += 1
                 last_prompt = usage_state["last_prompt"]
                 _prev = usage_state["prev_prompt"]
                 _delta = (last_prompt - _prev) if last_prompt is not None and _prev is not None else 0
@@ -804,14 +1116,31 @@ def run(
                             "request the server would reject"
                         )
                         record({"kind": "stopped", "reason": "context", "turn": n, "detail": result.summary})
+                        _emit_turn(n, seg)
                         return result
+            if seg.get("compact_start_ns") is not None:
+                seg["compact_ns"] = time.monotonic_ns() - seg["compact_start_ns"]
+                seg["suppress"] -= 1
             t0 = time.time()
             usage_state["turn_prompt"] = None
 
             def _invoke_chat():
-                if chat_accepts_usage:
-                    return chat(messages, on_usage=_note_usage)
-                return chat(messages)
+                _call_start = time.monotonic_ns()
+                if seg.get("send_ns") is None:
+                    seg["send_ns"] = _call_start
+                seg["chat_calls"] += 1
+                try:
+                    if chat_accepts_usage and chat_accepts_timings:
+                        return chat(messages, on_usage=_note_usage, on_timings=_note_timings)
+                    if chat_accepts_usage:
+                        return chat(messages, on_usage=_note_usage)
+                    if chat_accepts_timings:
+                        return chat(messages, on_timings=_note_timings)
+                    return chat(messages)
+                finally:
+                    _recv = time.monotonic_ns()
+                    seg["recv_ns"] = _recv
+                    seg["chat_call_ns"] += _recv - _call_start
 
             try:
                 raw_reply = _invoke_chat()
@@ -857,6 +1186,9 @@ def run(
                 })
                 messages = _cand
                 usage_state["last_prompt"] = usage_state["prev_prompt"] = None
+                _emit_server_call(seg, "overflow_first_attempt", n)
+                seg["provider_timings"] = None
+                seg["overflow_retried"] = True
                 raw_reply = _invoke_chat()
             if isinstance(raw_reply, dict):
                 _note_usage(raw_reply.get("usage"))
@@ -876,6 +1208,8 @@ def run(
 
             turn = Turn(n=n, reply=reply)
             turns.append(turn)
+            _parse_start = time.monotonic_ns()
+            seg["suppress"] += 1
             if tool_mode and raw_tool_calls:
                 commands = []
                 for tc in raw_tool_calls:
@@ -890,6 +1224,12 @@ def run(
             else:
                 commands = parse(reply, allowed_verbs)
             turn.commands = commands
+            seg["suppress"] -= 1
+            seg["parse_ns"] = time.monotonic_ns() - _parse_start
+            seg["cmd_entries"] = [
+                {"verb": c.verb, "line": c.line, "executed": False, "tool_exec_ms": None}
+                for c in commands
+            ]
 
             def _append_history(pairs: list[tuple[str, Path | None]], feedback: str | None = None) -> None:
                 """Append maintainer history for this turn (text or tool mode)."""
@@ -908,7 +1248,7 @@ def run(
                         if png is not None:
                             messages.append({"role": "user", "content": [
                                 {"type": "text", "text": "This is what the screen looks like after the tool was executed."},
-                                image_part(png, scale=screenshot_scale),
+                                _timed_image_part(seg, png, scale=screenshot_scale),
                             ]})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
@@ -927,7 +1267,7 @@ def run(
                                 "type": "text",
                                 "text": "This is what the screen looks like after the tool was executed.",
                             })
-                            content.append(image_part(png, scale=screenshot_scale))
+                            content.append(_timed_image_part(seg, png, scale=screenshot_scale))
                         messages.append({"role": "user", "content": content})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
@@ -947,8 +1287,8 @@ def run(
                     # (2026-12-26) an unknown-verb COMMAND attempt (e.g.
                     # ``scroll down 3`` before scroll existed) is an error to
                     # feed back, never a spoken answer that ends the task.
-                    for cmd in commands:
-                        obs = execute(cmd)  # executors refuse errored cmds untouched
+                    for _ci, cmd in enumerate(commands):
+                        obs = _timed_execute(seg, cmd, seg["cmd_entries"][_ci] if _ci < len(seg["cmd_entries"]) else None)  # executors refuse errored cmds untouched
                         turn.observations.append(obs)
                         record({"turn": n, "kind": "observation", "text": obs})
                         if _is_error_observation(cmd, obs):
@@ -961,19 +1301,22 @@ def run(
                     turn.observations.append(feedback)
                     record({"turn": n, "kind": "observation", "text": feedback})
                     if spend_prose_turn(n):
+                        _emit_turn(n, seg)
                         return result
-                    _append_history([(o, None) for o in turn.observations[:len(commands)]], feedback)
+                    _timed_history(seg, _append_history, [(o, None) for o in turn.observations[:len(commands)]], feedback)
+                    _emit_turn(n, seg)
                     continue
                 if answer_allowed:
                     # The reply is the answer (user decision, 2026-12-23).
                     # Speak/print it through the normal say path.
                     answer = reply.strip()
-                    obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+                    obs = _timed_execute(seg, Command(verb="say", line=f"say {answer}", args={"text": answer}))
                     turn.observations.append(obs)
                     record({"turn": n, "kind": "observation", "text": obs})
                     result.done = True
                     result.summary = answer
                     result.stopped = "answer"
+                    _emit_turn(n, seg)
                     return result
                 obs = (
                     "ERROR: prose is not an action and does not finish this task. "
@@ -982,9 +1325,11 @@ def run(
                 turn.observations.append(obs)
                 record({"turn": n, "kind": "observation", "text": obs})
                 if spend_prose_turn(n):
+                    _emit_turn(n, seg)
                     return result
                 messages.append({"role": "assistant", "content": reply})
                 messages.append({"role": "user", "content": f"Result:\n{obs}"})
+                _emit_turn(n, seg)
                 continue
             prose_streak = 0  # an executable turn resets the prose budget
 
@@ -993,23 +1338,26 @@ def run(
                     # Tool mode with a text-only reply on a Q&A-declared run
                     # (voice): the text is the answer, as in prose mode.
                     answer = reply.strip()
-                    obs = execute(Command(verb="say", line=f"say {answer}", args={"text": answer}))
+                    obs = _timed_execute(seg, Command(verb="say", line=f"say {answer}", args={"text": answer}))
                     turn.observations.append(obs)
                     record({"turn": n, "kind": "observation", "text": obs})
                     result.done = True
                     result.summary = answer
                     result.stopped = "answer"
+                    _emit_turn(n, seg)
                     return result
                 obs = "ERROR: no command lines in your reply. Reply with command lines only."
                 turn.observations.append(obs)
                 messages.append({"role": "assistant", "content": reply})
                 messages.append({"role": "user", "content": f"Result:\n{obs}"})
                 record({"turn": n, "kind": "observation", "text": obs})
+                _emit_turn(n, seg)
                 continue
 
             results: list[tuple[str, Path | None]] = []
             refused_done = False
-            for cmd in commands:
+            for _ci, cmd in enumerate(commands):
+                _entry = seg["cmd_entries"][_ci] if _ci < len(seg.get("cmd_entries", [])) else None
                 if cmd.ok and cmd.verb == "done":
                     # HI-09 mechanical check before the claim is executed or
                     # spoken: refuse once when an executed ERROR is still
@@ -1041,7 +1389,7 @@ def run(
                         refused_done = True
                         break
                     verified = bool(done_check(done_summary, turns)) if done_check else False
-                    obs = execute(cmd)
+                    obs = _timed_execute(seg, cmd, _entry)
                     turn.observations.append(obs)
                     record({"turn": n, "kind": "observation", "text": obs})
                     result.done_claimed = True
@@ -1061,6 +1409,7 @@ def run(
                                 "actions_ok": actions_ok,
                             }
                         )
+                    _emit_turn(n, seg)
                     return result
                 # Alt+Tab MRU guard (2026-12-26): a second CONSECUTIVE
                 # alt+tab only bounces between the two most recent windows;
@@ -1094,10 +1443,10 @@ def run(
                     record({"turn": n, "kind": "observation", "text": obs})
                     guard_png = None
                     if capture is not None:
-                        guard_png = capture()
+                        guard_png = _timed_capture(seg)
                         sent_frame = True
-                        prev_frame_fp = frame_fingerprint(guard_png)
-                        prev_frame_digest = frame_digest(guard_png)
+                        prev_frame_fp = _timed_op(seg, frame_fingerprint, guard_png)
+                        prev_frame_digest = _timed_op(seg, frame_digest, guard_png)
                         if cycle_memory:
                             seen_frames.append((n, prev_frame_fp, prev_frame_digest))
                         record(
@@ -1125,7 +1474,7 @@ def run(
                     pending_error, pending_error_verb = obs, cmd.verb
                     results.append((obs, None))
                     continue
-                obs = execute(cmd)
+                obs = _timed_execute(seg, cmd, _entry)
                 turn.observations.append(obs)
                 record({"turn": n, "kind": "observation", "text": obs})
                 if _is_error_observation(cmd, obs):
@@ -1136,6 +1485,9 @@ def run(
                 png = None
                 if want_per_action and cmd.ok and cmd.verb != "say":
                     assert capture is not None  # checked above
+                    _settle_start = time.monotonic_ns()
+                    seg["settle_happened"] = True
+                    seg["suppress"] += 1
                     if settle_until_stable_s:
                         # Poll until the screen is sustained-stable (quiet
                         # window) and, when a gradient gate is set, looks like
@@ -1157,7 +1509,7 @@ def run(
                             time.sleep(_step)
                             _waited += _step
                             try:
-                                png = capture()
+                                png = _timed_capture(seg, in_settle=True)
                             except Exception:
                                 # Screenshot endpoints fail transiently under
                                 # rapid polling (measured in R2 screening,
@@ -1183,7 +1535,9 @@ def run(
                                     break
                     else:
                         time.sleep(SETTLE_S if settle_s is None else settle_s)
-                        png = capture()
+                        png = _timed_capture(seg, in_settle=True)
+                    seg["suppress"] -= 1
+                    seg["settle_ns"] += time.monotonic_ns() - _settle_start
                     if png is not None:
                         sent_frame = True
                         record({"turn": n, "kind": "frame", "path": str(png)})
@@ -1200,8 +1554,8 @@ def run(
                 last_png = next((png for _, png in reversed(results) if png is not None), None)
                 # Precompute this turn's frame change once: both the
                 # scroll-progress exemption below and the streak logic use it.
-                _fp_now = frame_fingerprint(last_png) if last_png is not None else None
-                _digest_now = frame_digest(last_png) if last_png is not None else None
+                _fp_now = _timed_op(seg, frame_fingerprint, last_png) if last_png is not None else None
+                _digest_now = _timed_op(seg, frame_digest, last_png) if last_png is not None else None
                 _change_now: float | None = None
                 if _fp_now is not None and prev_frame_fp is not None:
                     _change_now = frame_change_fraction(prev_frame_fp, _fp_now)
@@ -1222,8 +1576,8 @@ def run(
                     same_frame_streak = 0
                     prev_cmd_key = None
                     if last_png is not None:
-                        prev_frame_fp = frame_fingerprint(last_png)
-                        prev_frame_digest = frame_digest(last_png)
+                        prev_frame_fp = _timed_op(seg, frame_fingerprint, last_png)
+                        prev_frame_digest = _timed_op(seg, frame_digest, last_png)
                 else:
                     cmd_key = tuple(c.line for c in commands if c.ok)
                     if cmd_key and cmd_key == prev_cmd_key:
@@ -1234,8 +1588,8 @@ def run(
                     change_fraction: float | None = None
                     frame_unchanged = False
                     if last_png is not None:
-                        fp = frame_fingerprint(last_png)
-                        digest = frame_digest(last_png)
+                        fp = _timed_op(seg, frame_fingerprint, last_png)
+                        digest = _timed_op(seg, frame_digest, last_png)
                         if fp is not None and prev_frame_fp is not None:
                             change_fraction = frame_change_fraction(prev_frame_fp, fp)
                             frame_unchanged = (
@@ -1264,6 +1618,7 @@ def run(
                         result.stopped = "no_progress"
                         result.summary = f"no progress: {reason}"
                         record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
+                        _emit_turn(n, seg)
                         return result
                     warn = None
                     if same_cmd_streak == 2:
@@ -1300,9 +1655,9 @@ def run(
                 # only, never a stop: the model decides how to break out.
                 _last_png = next((png for _, png in reversed(results) if png is not None), None)
                 if _last_png is not None:
-                    _fp = frame_fingerprint(_last_png)
-                    _digest = frame_digest(_last_png)
-                    _matches = _cycle_matches(n, _fp, _digest)
+                    _fp = _timed_op(seg, frame_fingerprint, _last_png)
+                    _digest = _timed_op(seg, frame_digest, _last_png)
+                    _matches = _timed_op(seg, _cycle_matches, n, _fp, _digest)
                     if _matches:
                         cycle_revisits += 1
                         _where = ", ".join(str(t) for t in _matches)
@@ -1334,7 +1689,8 @@ def run(
                                         "blocked": sorted(str(k) for k in blocked_action_keys)})
                     seen_frames.append((n, _fp, _digest))
 
-            _append_history(results)
+            _timed_history(seg, _append_history, results)
+            _emit_turn(n, seg)
     except BaseException as exc:  # HI-20: terminal entry must name the failure
         error = exc
         raise
@@ -1373,4 +1729,9 @@ def run(
                 }
             )
             trace.close()
+        if lat_fh is not None:
+            try:
+                lat_fh.close()
+            except OSError:
+                pass
     return result
