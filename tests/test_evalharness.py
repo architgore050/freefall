@@ -421,3 +421,21 @@ def test_hi19_suffix_vocabulary_is_identical_across_executors(tmp_path):
     assert "[posted]" not in dry.run(parse("click 500 500")[0])
     assert live_ex.run(parse("click 500 500")[0]).endswith("[posted]")
     assert osw.run(parse("click 500 500")[0]).endswith("[posted]")
+
+
+def test_evalharness_run_task_writes_latency_sidecar(tmp_path):
+    import json
+
+    lat = tmp_path / "latency.jsonl"
+    task = evalharness.TASKS[0]
+    row = evalharness.run_task(
+        task, evalharness.mock_chat_factory(task),
+        ablation=evalharness.Ablation("baseline"), latency_path=lat,
+    )
+    assert row["task"] == task.id
+    records = [json.loads(line) for line in lat.read_text().splitlines()]
+    assert records[0]["kind"] == "header"
+    turns = [r for r in records if r["kind"] == "turn"]
+    assert [t["turn"] for t in turns] == [1, 2]
+    assert turns[0]["harness_parse_ms"] is not None
+    assert turns[0]["commands"][0]["executed"] is True
