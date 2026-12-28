@@ -23,7 +23,7 @@ wait 2
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
-- Work step by step. Send a few commands, read the results, adjust.
+- Work step by step, but CHAIN steps that need no feedback between them into ONE turn (several command lines at once) — e.g. type text then press return, or scroll then click a target you can already see. Split turns only when you must look at the result first.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
   switch to an already-open window: `press alt+tab` toggles ONLY the two
@@ -70,7 +70,7 @@ wait 2
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
-- Work step by step. Send one or a few commands, read the results, adjust.
+- Work step by step, but CHAIN steps that need no feedback between them into ONE turn (several command lines at once) — e.g. type text then press return, or scroll then click a target you can already see. Split turns only when you must look at the result first.
 - Never ask the user to scroll, click or type for you — use the commands above.
 - `open APP` launches a NEW window; it does not focus an existing one. To
   switch to an already-open window: `press alt+tab` toggles ONLY the two
@@ -116,7 +116,7 @@ x=500 and y=300 (format example only — never copy these values).
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
-- Work step by step: one or a few tool calls, read the results, adjust.
+- Work step by step, but CHAIN independent tool calls into ONE turn when later calls don't need to see intermediate screens (e.g. type then press return). Split turns only to look at a result first.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
   switch to an already-open window: press alt+tab toggles ONLY the two
@@ -148,7 +148,7 @@ x=500 and y=300 (format example only — never copy these values).
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
-- Work step by step: one or a few tool calls, read the results, adjust.
+- Work step by step, but CHAIN independent tool calls into ONE turn when later calls don't need to see intermediate screens (e.g. type then press return). Split turns only to look at a result first.
 - Never ask the user to scroll, click or type for you — use the tools.
 - The open tool launches a NEW window; it does not focus an existing one. To
   switch to an already-open window: press alt+tab toggles ONLY the two
