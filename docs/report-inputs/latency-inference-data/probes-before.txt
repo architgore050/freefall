@@ -1,0 +1,30 @@
+== 2026-12-28T13:35:04+05:30 ==
+-- /health
+{"status":"ok"}
+HTTP 200
+-- /props essentials
+{
+ "model_path": "/home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf",
+ "model_alias": "/home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf",
+ "n_ctx": null,
+ "total_slots": 1,
+ "endpoint_metrics": false
+}
+default n_ctx= 32768
+-- /slots
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import json,sys; d=json.load(sys.stdin); s=d[0]; print('is_processing=',s['is_processing'],'n_prompt_tokens=',s['n_prompt_tokens'],'n_prompt_tokens_cache=',s.get('n_prompt_tokens_cache'))
+                                                                                                                  ~^^^^^^^^^^^^^^^^^^^
+KeyError: 'n_prompt_tokens'
+-- /metrics (before)
+{"error":{"code":501,"message":"This server does not support metrics endpoint. Start it with `--metrics`","type":"not_supported_error"}}
+HTTP 501
+-- /v1/models
+['/home/archit-gore/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf']
+-- nvidia-smi
+14568 MiB, 16303 MiB, 0 %
+-- listeners :8080
+LISTEN 0      512                               127.0.0.1:8080       0.0.0.0:*    users:(("llama-server",pid=1489684,fd=17))
+-- freefall drivers
+none
