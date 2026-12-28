@@ -72,6 +72,117 @@ def test_on_usage_receives_server_usage_without_changing_return(monkeypatch):
     assert out["usage"] == usage and tools_seen == [usage]
 
 
+def _timed_raw() -> dict:
+    return {
+        "choices": [{"message": {"content": "ok"}}],
+        "usage": {"prompt_tokens": 61, "completion_tokens": 8},
+        "timings": {
+            "cache_n": 53,
+            "prompt_n": 8,
+            "prompt_ms": 1.0,
+            "predicted_n": 8,
+            "predicted_ms": 0.5,
+            "draft_n": 11,
+            "draft_n_accepted": 5,
+        },
+    }
+
+
+def test_on_timings_captures_server_timings_and_monotonic_stamps(monkeypatch):
+    monkeypatch.setattr(provider, "_post", lambda url, body, timeout_s: _timed_raw())
+    # entry -> send (0.1 ms prep) -> recv (2.0 ms HTTP, json.load included)
+    stamps = iter([0, 100_000, 2_100_000])
+    monkeypatch.setattr(provider.time, "monotonic_ns", lambda: next(stamps))
+    seen = []
+    text = provider.chat(
+        "http://x/v1", "m", [{"role": "user", "content": "hi"}],
+        max_tokens=10, timeout_s=5, on_timings=seen.append,
+    )
+    assert text == "ok"  # existing str-return callers unchanged
+    (record,) = seen
+    assert record["timings"]["prompt_ms"] == 1.0
+    assert record["server_prompt_ms"] == 1.0
+    assert record["server_predicted_ms"] == 0.5
+    assert record["server_residual_ms"] == 0.5  # 2.0 - 1.0 - 0.5
+    assert record["prompt_n"] == 8 and record["cache_n"] == 53
+    assert record["predicted_n"] == 8
+    assert record["draft_n"] == 11 and record["draft_n_accepted"] == 5
+    assert record["prompt_tokens"] == 61 and record["completion_tokens"] == 8
+    assert record["send_ns"] == 100_000 and record["recv_ns"] == 2_100_000
+    assert record["client_prep_ms"] == 0.1
+    assert record["harness_http_ms"] == 2.0
+    assert record["retry_wait_ms"] == 0 and record["attempts"] == 1
+
+
+def test_on_timings_retry_attempts_folded_and_wait_excluded_from_http(monkeypatch):
+    calls = []
+
+    def fake_post(url, body, timeout_s):
+        calls.append(url)
+        if len(calls) == 1:
+            raise ProviderError("timed out", retryable=True)
+        return _timed_raw()
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    sleeps = []
+    monkeypatch.setattr(provider.time, "sleep", lambda s: sleeps.append(s))
+    seen = []
+    text = provider.chat(
+        "http://x/v1", "m", [], max_tokens=10, timeout_s=5, on_timings=seen.append,
+    )
+    assert text == "ok"
+    assert sleeps == [2.0]
+    (record,) = seen
+    assert record["attempts"] == 2
+    assert record["retry_wait_ms"] >= 0  # mocked sleep: measured, not the nominal 2000
+    assert record["retry_wait_ms"] < 2000
+    assert record["send_ns"] <= record["recv_ns"]
+    assert record["harness_http_ms"] >= 0
+
+
+def test_on_timings_missing_server_timings_stays_none(monkeypatch):
+    monkeypatch.setattr(provider, "_post", lambda url, body, timeout_s: _raw("ok"))
+    seen = []
+    provider.chat(
+        "http://x/v1", "m", [], max_tokens=10, timeout_s=5, on_timings=seen.append,
+    )
+    (record,) = seen
+    assert record["timings"] is None
+    assert record["server_prompt_ms"] is None
+    assert record["server_predicted_ms"] is None
+    assert record["server_residual_ms"] is None
+    assert record["cache_n"] is None and record["prompt_n"] is None
+    assert record["send_ns"] <= record["recv_ns"]
+
+
+def test_tools_mode_returns_timings_alongside_usage(monkeypatch):
+    monkeypatch.setattr(provider, "_post", lambda url, body, timeout_s: _timed_raw())
+    out = provider.chat(
+        "http://x/v1", "m", [], max_tokens=10, timeout_s=5,
+        tools=[{"type": "function", "function": {"name": "f"}}],
+    )
+    assert out["timings"]["cache_n"] == 53
+    assert out["usage"]["prompt_tokens"] == 61
+
+
+def test_provider_latency_sink_appends_jsonl_and_never_raises(tmp_path, monkeypatch):
+    import json
+
+    path = tmp_path / "lat" / "run.latency.jsonl"
+    sink = cli._provider_latency_sink(path)
+    sink({"send_ns": 1, "recv_ns": 2}, turn=3)
+    (line,) = path.read_text().splitlines()
+    entry = json.loads(line)
+    assert entry["v"] == 1 and entry["kind"] == "provider_call"
+    assert entry["turn"] == 3 and entry["send_ns"] == 1 and entry["recv_ns"] == 2
+    assert entry["ts"].endswith("+05:30") or "+" in entry["ts"]
+    # An unwritable path (parent is a file) is swallowed, not raised.
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x")
+    bad_sink = cli._provider_latency_sink(blocker / "run.latency.jsonl")
+    bad_sink({"send_ns": 1}, turn=1)  # must not raise
+
+
 def test_non_retryable_error_is_not_retried(monkeypatch):
     calls = []
 

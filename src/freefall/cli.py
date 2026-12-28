@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from collections.abc import Callable
 from pathlib import Path
 
@@ -35,7 +37,41 @@ DEFAULT_MODEL = "holo4-27b"
 DEFAULT_TIMEOUT_S = 600.0
 
 
-def _summarizer(base_url: str, model: str, timeout_s: float, model_log):
+def _provider_latency_sink(path: Path):
+    """One ``provider_call`` JSONL record per successful provider.chat call.
+
+    The latency sidecar's provider segment (server ``timings`` + harness
+    monotonic send/recv stamps, see provider._timings_record); brain's
+    per-turn records join on turn/send_ns in a later lane. Writing never
+    breaks a turn: failures are swallowed and reported on stderr once.
+    """
+
+    reported = {"done": False}
+
+    def sink(record: dict, *, turn: int) -> None:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            entry = {
+                "v": 1,
+                "kind": "provider_call",
+                "turn": turn,
+                "ts": datetime.now(timezone.utc).astimezone().isoformat(timespec="milliseconds"),
+                **record,
+            }
+            with path.open("a") as fh:
+                fh.write(json.dumps(entry) + "\n")
+        except Exception as exc:  # a dead sidecar must not kill the turn
+            if not reported["done"]:
+                reported["done"] = True
+                print(
+                    f"freefall: latency logging to {path} failed ({type(exc).__name__}: {exc}); continuing",
+                    file=sys.stderr,
+                )
+
+    return sink
+
+
+def _summarizer(base_url: str, model: str, timeout_s: float, model_log, latency_sink=None):
     """The compaction summarizer handed to brain.run: ONE provider.chat call
     over the dropped segment - frames included, since the screen is the main
     information in computer use - thinking off, capped at ~2048 tokens, same
@@ -71,6 +107,11 @@ def _summarizer(base_url: str, model: str, timeout_s: float, model_log):
                 ),
             },
         ]
+        on_timings = None
+        if latency_sink is not None:
+            def on_timings(rec, _turn=-summary_calls["n"]):
+                latency_sink(rec, turn=_turn)
+
         return provider.chat(
             base_url,
             model,
@@ -80,6 +121,7 @@ def _summarizer(base_url: str, model: str, timeout_s: float, model_log):
             model_log=model_log,
             turn=-summary_calls["n"],
             thinking="off",
+            on_timings=on_timings,
         )
 
     return summarize
@@ -98,6 +140,10 @@ class _Session:
         stamp = time.strftime("%Y%m%dT%H%M%S")
         self.trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
         self.trace.parent.mkdir(parents=True, exist_ok=True)  # brain trace needs it; DryRun did this in dry mode
+        # Latency sidecar (design §3): derived from the trace path, written
+        # lazily on the first successful provider call.
+        self.latency_path = self.trace.with_name(f"{self.trace.stem}.latency.jsonl")
+        self._latency_sink = _provider_latency_sink(self.latency_path)
         frames = Path("runs") / "frames" / stamp
         self.model_log = ModelLog(run_id=stamp)
         # Computer I/O backend (computer.py): host (default) = this desktop
@@ -121,6 +167,10 @@ class _Session:
 
         def chat(messages: list[dict], on_usage=None):
             calls["n"] += 1
+
+            def on_timings(record, _turn=calls["n"]):
+                self._latency_sink(record, turn=_turn)
+
             return provider.chat(
                 self.base_url,
                 args.model,
@@ -135,11 +185,14 @@ class _Session:
                 top_k=getattr(args, "top_k", None),
                 tools=tool_schemas() if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
+                on_timings=on_timings,
             )
 
         self.chat = chat
 
-        self.summarize = _summarizer(self.base_url, args.model, args.timeout, self.model_log)
+        self.summarize = _summarizer(
+            self.base_url, args.model, args.timeout, self.model_log, latency_sink=self._latency_sink
+        )
 
         self.desk: desktop.Desktop | None = None
         if self.live_effective:
@@ -183,6 +236,7 @@ class _Session:
         )
         print(f"trace: {self.trace}")
         print(f"model io: {self.model_log.path}")
+        print(f"latency: {self.latency_path}")
 
     def close(self) -> None:
         if getattr(self, "computer", None) is not None:
@@ -348,11 +402,19 @@ def _evalharness(args: argparse.Namespace) -> int:
         stamp = time.strftime("%Y%m%dT%H%M%S")
         model_log = ModelLog(run_id=f"{stamp}-evalharness")
         frames_dir = Path("runs") / "frames" / f"{stamp}-evalharness"
+        # Latency sidecar (design §3): runs/<stamp>-evalharness.latency.jsonl,
+        # one provider_call record per successful model call, in call order.
+        latency_path = Path("runs") / f"{stamp}-evalharness.latency.jsonl"
+        latency_sink = _provider_latency_sink(latency_path)
         calls = {"n": 0}
         tool_state: dict = {"allowed": None}
 
         def chat(messages: list[dict], on_usage=None):
             calls["n"] += 1
+
+            def on_timings(record, _turn=calls["n"]):
+                latency_sink(record, turn=_turn)
+
             return provider.chat(
                 base_url,
                 args.model,
@@ -367,6 +429,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 top_k=getattr(args, "top_k", None),
                 tools=tool_schemas(tool_state["allowed"]) if getattr(args, "tools", False) else None,
                 on_usage=on_usage,
+                on_timings=on_timings,
             )
 
         model_log.session_start(
@@ -406,7 +469,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             capture_factory=capture_factory,
             thinking=args.thinking,
             tool_state=tool_state if getattr(args, "tools", False) else None,
-            summarize=_summarizer(base_url, args.model, args.timeout, model_log),
+            summarize=_summarizer(base_url, args.model, args.timeout, model_log, latency_sink=latency_sink),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
             settle_quiet_s=getattr(args, "settle_quiet_s", None),
@@ -415,6 +478,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
         )
         print(f"model io: {model_log.path}")
+        print(f"latency: {latency_path}")
     else:
         tmp = Path("runs") / "evalharness-frames"
         rows = evalharness.run_all(
