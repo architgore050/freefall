@@ -146,12 +146,27 @@ def near_matches(name: str, entries: list[DesktopEntry], limit: int = NEAR_MATCH
 class Live:
     """Executes commands through one open Desktop session."""
 
-    def __init__(self, desktop: Desktop, size: tuple[int, int], open_wait_s: float = 1.5, desktop_dirs=DESKTOP_DIRS):
+    def __init__(self, desktop: Desktop, size: tuple[int, int], open_wait_s: float = 1.5, desktop_dirs=DESKTOP_DIRS, on_timing=None):
         self.desktop = desktop
         self.size = size
         self.open_wait_s = open_wait_s
         self.desktop_dirs = desktop_dirs
         self._geometry_warned = False
+        # LATENCY-TOOL sub-tier (design §2 note): one record per run() call:
+        # {"verb", "line", "executed", "ok", "ms", "portal_ms",
+        #  "portal_calls", "segments"}. ms is the executor-boundary duration
+        # (brain-boundary tool_exec_<verb>_ms remains canonical and is NOT
+        # summed with this); portal_ms sums the desktop's portal_call tier
+        # emitted during this command (None for a fake desktop without
+        # timings); segments carries verb-specific splits (open: resolve /
+        # gtk-launch-or-popen launch / open_wait sleep; wait: sleep).
+        self.timings: list[dict] = []
+        self._on_timing = on_timing
+        self._last_segments: dict = {}
+
+    @staticmethod
+    def _elapsed_ms(start_ns: int) -> float:
+        return round((time.monotonic_ns() - start_ns) / 1e6, 3)
 
     def _geometry(self) -> tuple[tuple[int, int], tuple[int, int]]:
         """(size, origin) canonical for pointer mapping (HI-21, MD-45).
@@ -190,6 +205,38 @@ class Live:
         return ox + px, oy + py
 
     def run(self, cmd: Command) -> str:
+        t0 = time.monotonic_ns()
+        self._last_segments = {}
+        desk_timings = getattr(self.desktop, "timings", None)
+        desk_mark = len(desk_timings) if desk_timings is not None else 0
+        obs = self._execute(cmd)
+        total_ms = self._elapsed_ms(t0)
+        portal_calls: list[dict] = []
+        if desk_timings is not None:
+            portal_calls = [r for r in desk_timings[desk_mark:] if r.get("tier") == "portal_call"]
+        segments = dict(self._last_segments)
+        if cmd.verb == "wait" and not cmd.error and "sleep_ms" not in segments:
+            segments["sleep_ms"] = total_ms
+        record = {
+            "verb": cmd.verb,
+            "line": cmd.line,
+            "executed": not cmd.error,
+            "ok": "ERROR:" not in obs and "[error:" not in obs and not obs.startswith("cannot open"),
+            "ms": total_ms,
+            "portal_ms": round(sum(r["ms"] for r in portal_calls), 3) if portal_calls else None,
+            "portal_call_n": len(portal_calls),
+            "portal_calls": portal_calls,
+            "segments": segments,
+        }
+        self.timings.append(record)
+        if self._on_timing is not None:
+            try:
+                self._on_timing(record)
+            except Exception:
+                pass  # a timing sink must never break execution
+        return obs
+
+    def _execute(self, cmd: Command) -> str:
         if cmd.error:
             return f"{cmd.line!r} -> ERROR: {cmd.error} (not executed){suffix_for(cmd)}"
         try:
@@ -213,7 +260,10 @@ class Live:
                 return f"scrolled {cmd.args['direction']} {cmd.args['ticks']}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "wait":
                 # Brain captures the post-action frame after this returns.
+                t_sleep = time.monotonic_ns()
                 time.sleep(cmd.args["seconds"])
+                self._last_segments["sleep_ms"] = self._elapsed_ms(t_sleep)
+                self._last_segments["requested_s"] = cmd.args["seconds"]
                 return f"waited {cmd.args['seconds']:g}s"
             if cmd.verb == "open":
                 return self._open(cmd.args["text"])
@@ -227,24 +277,40 @@ class Live:
             return f"{cmd.line!r} -> ERROR: {exc} [error: portal]"
 
     def _open(self, app: str) -> str:
+        t_resolve = time.monotonic_ns()
         entries = load_desktop_entries(self.desktop_dirs)
         entry = resolve_desktop_entry(app, entries)
+        self._last_segments["resolve_ms"] = self._elapsed_ms(t_resolve)
         if entry is not None:
+            self._last_segments["entry_id"] = entry.id
+            t_launch = time.monotonic_ns()
             proc = subprocess.run(["gtk-launch", entry.id], capture_output=True, text=True, timeout=10)
+            self._last_segments["launch_ms"] = self._elapsed_ms(t_launch)
+            self._last_segments["launch_kind"] = "gtk-launch"
             if proc.returncode == 0:
+                t_wait = time.monotonic_ns()
                 time.sleep(self.open_wait_s)
+                self._last_segments["wait_ms"] = self._elapsed_ms(t_wait)
+                self._last_segments["wait_requested_s"] = self.open_wait_s
                 return f"opened NEW window {entry.name} ({entry.id}) [posted]"
             detail = (proc.stderr or proc.stdout).strip()[:200]
             return f"cannot open {app!r}: desktop entry {entry.id!r} failed to launch ({detail})"
         exe = shutil.which(app) or shutil.which(app.lower())
         if exe:
+            self._last_segments["exe"] = exe
+            t_launch = time.monotonic_ns()
             subprocess.Popen(
                 [exe],
                 start_new_session=True,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )
+            self._last_segments["launch_ms"] = self._elapsed_ms(t_launch)
+            self._last_segments["launch_kind"] = "popen"
+            t_wait = time.monotonic_ns()
             time.sleep(self.open_wait_s)
+            self._last_segments["wait_ms"] = self._elapsed_ms(t_wait)
+            self._last_segments["wait_requested_s"] = self.open_wait_s
             return f"opened NEW window {app} ({exe}) [posted]"
         # HI-05 supersedes W5's raw gtk-launch fallback: unresolved names are
         # never launched; near matches are suggested in the failure text.

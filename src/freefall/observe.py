@@ -11,6 +11,7 @@ import asyncio
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
@@ -34,29 +35,60 @@ SCREENSHOT = "org.freedesktop.portal.Screenshot"
 # portal should fail in ~15 s, not hang the brain for five minutes.
 SCREENSHOT_TIMEOUT_S = 15.0
 
+# LATENCY-TOOL sub-tier (design §2/§8 note): one record per ``_screenshot``
+# call appended here: {"portal_ms", "move_ms", "total_ms", ...} where
+# portal_ms is the Screenshot Request round-trip alone and total_ms is
+# proxy+request+move inside ``_screenshot``. ``capture_totals_ms`` holds the
+# full public ``capture()`` wall per call (connect + screenshot + disconnect
+# + event-loop setup). The canonical capture_ms in the latency design is
+# the brain-boundary number; these are its diagnostic split, never summed
+# with it. Records are appended also on failure (with "error").
+capture_records: list[dict] = []
+capture_totals_ms: list[float] = []
+last_capture_ms: float | None = None
+
+
+def _elapsed_ms(start_ns: int) -> float:
+    return round((time.monotonic_ns() - start_ns) / 1e6, 3)
+
 
 class CaptureError(RuntimeError):
     """The screenshot was not taken."""
 
 
 async def _screenshot(conn: PortalConnection, path: Path) -> Path:
-    proxy = await conn.proxy(PORTAL, OBJECT)
-    iface = proxy.get_interface(SCREENSHOT)
-    results = await conn.request(
-        iface, "screenshot", "", options={"interactive": Variant("b", False)}, timeout_s=SCREENSHOT_TIMEOUT_S
-    )
-    uri = results.get("uri")
-    if uri is None:
-        raise CaptureError("the screenshot portal answered without a uri")
-    saved = Path(unquote(urlparse(str(uri.value if isinstance(uri, Variant) else uri)).path))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(saved), path)
-    return path
+    t0 = time.monotonic_ns()
+    record: dict = {"portal_ms": None, "move_ms": None}
+    try:
+        proxy = await conn.proxy(PORTAL, OBJECT)
+        iface = proxy.get_interface(SCREENSHOT)
+        t_portal = time.monotonic_ns()
+        results = await conn.request(
+            iface, "screenshot", "", options={"interactive": Variant("b", False)}, timeout_s=SCREENSHOT_TIMEOUT_S
+        )
+        record["portal_ms"] = _elapsed_ms(t_portal)
+        uri = results.get("uri")
+        if uri is None:
+            raise CaptureError("the screenshot portal answered without a uri")
+        saved = Path(unquote(urlparse(str(uri.value if isinstance(uri, Variant) else uri)).path))
+        t_move = time.monotonic_ns()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(saved), path)
+        record["move_ms"] = _elapsed_ms(t_move)
+        return path
+    except Exception as exc:
+        record["error"] = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        record["total_ms"] = _elapsed_ms(t0)
+        capture_records.append(record)
 
 
-def capture(path: Path) -> Path:
+def capture(path: Path, on_timing=None) -> Path:
     """Take one full-screen PNG of the current workspace; return its path."""
+    global last_capture_ms
     path = Path(path)
+    t0 = time.monotonic_ns()
 
     async def go() -> Path:
         conn = await PortalConnection.connect()
@@ -65,7 +97,22 @@ def capture(path: Path) -> Path:
         finally:
             conn.disconnect()
 
-    return asyncio.run(go())
+    try:
+        return asyncio.run(go())
+    finally:
+        last_capture_ms = _elapsed_ms(t0)
+        capture_totals_ms.append(last_capture_ms)
+        if on_timing is not None:
+            record = {
+                "total_ms": last_capture_ms,
+                "portal_ms": capture_records[-1]["portal_ms"] if capture_records else None,
+                "move_ms": capture_records[-1]["move_ms"] if capture_records else None,
+                "screenshot_total_ms": capture_records[-1]["total_ms"] if capture_records else None,
+            }
+            try:
+                on_timing(record)
+            except Exception:
+                pass  # a timing sink must never break capture
 
 
 def screen_size(png: Path) -> tuple[int, int]:
