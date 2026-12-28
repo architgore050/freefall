@@ -319,6 +319,7 @@ def _run(args: argparse.Namespace) -> int:
             cycle_block_after=getattr(args, "cycle_block_after", 0),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
+            batch_capture=getattr(args, "batch_capture", False),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -397,6 +398,7 @@ def _voice(args: argparse.Namespace) -> int:
             cycle_block_after=getattr(args, "cycle_block_after", 0),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
+            batch_capture=getattr(args, "batch_capture", False),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -509,6 +511,7 @@ def _evalharness(args: argparse.Namespace) -> int:
                 "thinking": args.thinking,
                 "computer": "dryrun",
             },
+            batch_capture=getattr(args, "batch_capture", False),
         )
         print(f"latency: {latency_path}")
         print(f"model io: {model_log.path}")
@@ -533,6 +536,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             latency_path=latency_path,
+            batch_capture=getattr(args, "batch_capture", False),
         )
         print(f"latency: {latency_path}")
 
@@ -591,6 +595,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
     p.add_argument("--short-commands", action="store_true", help="ask the model for FlashCUA clicks (click!X,Y) instead of spaced text clicks (VIDEO-IMPL ablation; incompatible with --tools)")
     p.add_argument("--screenshot-scale", type=_screenshot_scale, default=1.0, help="downsize screenshots sent to the model by this factor, 0.5 = half width+height like the FlashCUA video (default 1.0 = full size; VIDEO-IMPL ablation)")
+    p.add_argument("--batch-capture", action="store_true", help="BATCHPY: in a multi-call turn settle+capture ONCE after the last ok action instead of per action (default OFF; single-call turns unchanged)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -626,6 +631,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
     eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
     eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (same flag/defaults as run/voice; --no-numbers-first-prompt for combo-off)")
+    eval_cmd.add_argument("--batch-capture", action="store_true", help="BATCHPY: one settle+capture after the last ok action of a multi-call turn (default OFF; only bites where frames are on, e.g. per-action-frames ablations)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--latency-out", help="latency sidecar JSONL path (default runs/<stamp>-evalharness.latency.jsonl; mock: runs/evalharness-mock-<stamp>.latency.jsonl)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")

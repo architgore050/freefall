@@ -16,6 +16,7 @@ Commands:
   wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
+  python CODE    run single-line CODE (semicolons ok) with computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), computer.press(chord), computer.type(text), computer.wait(seconds), computer.open(name), computer.screen_size() on the 0-1000 grid; keep scripts short; use only for custom sequences the built-ins can't express
 
 Worked reply example (format example only — never copy these values):
 click 500 300
@@ -63,6 +64,7 @@ Commands:
   wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
+  python CODE    run single-line CODE (semicolons ok) with computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), computer.press(chord), computer.type(text), computer.wait(seconds), computer.open(name), computer.screen_size() on the 0-1000 grid; keep scripts short; use only for custom sequences the built-ins can't express
 
 Worked reply example (format example only — never copy these values):
 click 500 300
@@ -107,12 +109,18 @@ SYSTEM_TOOLS = """\
 You are Freefall, a computer-use agent running on the user's Linux desktop.
 
 Complete tasks ONLY by calling the provided tools (click, scroll, type,
-press, open, wait, say, done) - never reply with plain-text command lines
+press, open, wait, say, done, python) - never reply with plain-text command lines
 or prose explanations. After each tool result, decide the next call; send
 ``done`` only when the task is actually complete, and say in its summary
 what actually happened, including failures. For example, to click at
 (500, 300) on the 0-1000 grid you would call the click tool once with
 x=500 and y=300 (format example only — never copy these values).
+The python tool runs short Python code with a computer API object:
+computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks),
+computer.press(chord), computer.type(text), computer.wait(seconds),
+computer.open(name), computer.screen_size() (0-1000 grid). Use it only for
+custom movement/key sequences the built-in tools can't express, and keep
+scripts short (a few lines); print() output comes back in the result.
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
@@ -139,12 +147,18 @@ SYSTEM_TOOLS_LIVE = """\
 You are Freefall, a computer-use agent running on the user's Linux desktop.
 
 Complete tasks ONLY by calling the provided tools (click, scroll, type,
-press, open, wait, say, done) - never reply with plain-text command lines
+press, open, wait, say, done, python) - never reply with plain-text command lines
 or prose explanations. After each tool result, decide the next call; send
 ``done`` only when the task is actually complete, and say in its summary
 what actually happened, including failures. For example, to click at
 (500, 300) on the 0-1000 grid you would call the click tool once with
 x=500 and y=300 (format example only — never copy these values).
+The python tool runs short Python code with a computer API object:
+computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks),
+computer.press(chord), computer.type(text), computer.wait(seconds),
+computer.open(name), computer.screen_size() (0-1000 grid). Use it only for
+custom movement/key sequences the built-in tools can't express, and keep
+scripts short (a few lines); print() output comes back in the result.
 
 Rules:
 - FINDING WINDOWS: `alt+tab` switches ONLY between the two most recent windows — pressing it again just bounces back. NEVER press alt+tab twice in a row. When the window you need is not the current one, `press super` first (Activities overview: every window shown as a tile), look at the frame, then click the target tile. Use a single alt+tab only when the target window was just in use.
@@ -220,6 +234,22 @@ Short-command rules (FlashCUA form):
 - Every other command keeps its normal one-line text form (``scroll down
   3``, ``type "text"``, ``press return``, ``done SUMMARY``)."""
 
+
+# BATCHPY (--batch-capture, default OFF on this branch): appended by
+# brain.run only when batch_capture=True, so the default prompt is unchanged.
+# One settle+capture after the LAST ok action of a multi-call turn instead
+# of one frame per action (see brain.run batch_capture).
+BATCH_RULES = """\
+Batching rules:
+- Independent steps can be sent together in one turn (multiple tool calls /
+  multiple lines); you will see one frame after the batch — batch only steps
+  whose later ones don't depend on seeing intermediate screens."""
+
+PYTHON_API_TEXT = (
+    "computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), "
+    "computer.press(chord), computer.type(text), computer.wait(seconds), "
+    "computer.open(name), computer.screen_size() on the 0-1000 grid"
+)
 
 # REPEAT-EXP-2 ablation (--traversal-prompt): systematic-traversal rules,
 # appended only when the flag is set so the default prompt is unchanged.

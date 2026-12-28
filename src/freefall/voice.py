@@ -279,6 +279,7 @@ def voice_loop(
     tools_mode: bool = False,
     short_commands: bool = False,
     screenshot_scale: float = 1.0,
+    batch_capture: bool = False,
     wav_dir: Path | None = None,
     print_fn: Callable[[str], None] = print,
 ) -> int:
@@ -344,6 +345,7 @@ def voice_loop(
                 tools_mode=tools_mode,
                 short_commands=short_commands,
                 screenshot_scale=screenshot_scale,
+                batch_capture=batch_capture,
                 capture=capture,
                 initial_frame=initial_frame,
                 live=live,

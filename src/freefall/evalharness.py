@@ -27,7 +27,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import NUMBER_FIRST_RULES, build_system
+from .prompt import BATCH_RULES, NUMBER_FIRST_RULES, build_system
 from .provider import THINKING_MODES
 
 # 1x1 transparent PNG: bytes only need to survive image_part (mock capture).
@@ -155,6 +155,7 @@ class Ablation:
     # capture callable) - that confound is exactly what decoupling kills.
     initial_frame: bool = False
     per_action_frames: bool = False
+    batch_capture: bool = False
 
     @property
     def needs_capture(self) -> bool:
@@ -278,6 +279,7 @@ def run_task(
     numbers_first_prompt: bool = True,
     latency_path: Path | None = None,
     latency_header: dict | None = None,
+    batch_capture: bool = False,
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
@@ -301,7 +303,12 @@ def run_task(
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
     # handed; the row sha must describe the prompt actually sent.
-    effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
+    batch_capture = bool(batch_capture or ablation.batch_capture)
+    effective_system = system
+    if numbers_first_prompt:
+        effective_system = f"{effective_system}\n{NUMBER_FIRST_RULES}\n"
+    if batch_capture:  # brain.run appends BATCH_RULES last (after numbers-first)
+        effective_system = f"{effective_system}\n{BATCH_RULES}\n"
     seen: list[list[dict]] = []
 
     def recording_chat(messages: list[dict]) -> str:
@@ -319,6 +326,7 @@ def run_task(
             "toolset": ablation.toolset,
             "initial_frame": ablation.initial_frame,
             "per_action_frames": ablation.per_action_frames,
+            "batch_capture": batch_capture,
             "thinking": thinking,
             "tools": tool_state is not None,
             "cycle_memory": cycle_memory,
@@ -351,6 +359,7 @@ def run_task(
                 settle_min_gradient=settle_min_gradient,
                 settle_poll_s=settle_poll_s,
                 numbers_first_prompt=numbers_first_prompt,
+                batch_capture=batch_capture,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
@@ -405,6 +414,7 @@ def run_all(
     numbers_first_prompt: bool = True,
     latency_path: Path | None = None,
     latency_header: dict | None = None,
+    batch_capture: bool = False,
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -431,6 +441,7 @@ def run_all(
                     numbers_first_prompt=numbers_first_prompt,
                     latency_path=latency_path,
                     latency_header=latency_header,
+                    batch_capture=batch_capture,
                 )
             )
     return rows

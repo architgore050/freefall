@@ -44,6 +44,9 @@ class DryRun:
             return f"[dry-run] say: {cmd.args['text']}{suffix_for(cmd)}"
         if cmd.verb == "done":
             return f"[dry-run] done: {cmd.args['text']}{suffix_for(cmd)}"
+        if cmd.verb == "python":
+            # Recorded only: python NEVER executes in dry-run (no API calls).
+            return f"[dry-run] python -> recorded, NOT executed{suffix_for(cmd)}"
         return (
             f"[dry-run] {cmd.line} -> recorded, NOT executed "
             f"(no input backend in this build){suffix_for(cmd)}"

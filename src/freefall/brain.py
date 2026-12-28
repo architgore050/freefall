@@ -21,6 +21,7 @@ from .framediff import (
     frame_fingerprint,
 )
 from .prompt import (
+    BATCH_RULES,
     NUMBER_FIRST_RULES,
     SHORT_COMMAND_RULES,
     SYSTEM,
@@ -399,6 +400,7 @@ def run(
     cycle_block_after: int = 0,
     short_commands: bool = False,
     screenshot_scale: float = 1.0,
+    batch_capture: bool = False,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -461,6 +463,20 @@ def run(
     reject. With no usage reported, the historical estimated-token trigger
     applies. ``compact_threshold_tokens=0`` or ``context_tokens=0``
     disables it (``summarize`` is then never called).
+
+    Batched sequences (BATCHPY, ``batch_capture=True``, default OFF): when a
+    turn contains MULTIPLE ok calls (say/done excluded), they execute
+    sequentially but settle+capture runs ONCE after the LAST such call
+    instead of per action; intermediate results carry no frame (text mode:
+    one framed Result message at the end; tool mode: intermediate tool
+    results bare, final tool result + frame user-message, the existing
+    shape). Single-call turns are unchanged. MD-B1 (assumed): an ok
+    ``done`` short-circuits the batch exactly as today (no post-done frame
+    is ever sent); a refused ``done`` captures the deferred single frame
+    and attaches it to the refusal result. MD-B2: BATCH_RULES is appended
+    to the system prompt only when the flag is on. MD-B3: if the last
+    target is guard-refused (blind-click/cycle-block/alt-tab), no frame
+    is captured that turn (same as that command alone today).
 
     FlashCUA speed forms (VIDEO-IMPL, both default-off): ``short_commands``
     appends SHORT_COMMAND_RULES (``click!X,Y`` clicks; the parser accepts
@@ -541,6 +557,8 @@ def run(
         system_text = f"{system_text}\n{NUMBER_FIRST_RULES}\n"
     if short_commands:
         system_text = f"{system_text}\n{SHORT_COMMAND_RULES}\n"
+    if batch_capture:
+        system_text = f"{system_text}\n{BATCH_RULES}\n"
     messages: list[dict] = [
         {"role": "system", "content": system_text},
         {"role": "user", "content": task_message(task)},
@@ -965,6 +983,7 @@ def run(
                 "cycle_block_after": cycle_block_after,
                 "short_commands": short_commands,
                 "screenshot_scale": screenshot_scale,
+                "batch_capture": batch_capture,
             }
         )
         if want_initial:
@@ -1356,6 +1375,72 @@ def run(
 
             results: list[tuple[str, Path | None]] = []
             refused_done = False
+
+            def _settle_and_capture():
+                """One settle+capture (BATCHPY refactor of the per-action
+                block below, behaviour-identical): fixed sleep or the
+                settle-until-stable poll; returns the captured png or None
+                (stable-poll bound exhausted with every capture failing)."""
+                nonlocal sent_frame
+                assert capture is not None  # checked above
+                _png = None
+                _settle_start = time.monotonic_ns()
+                seg["settle_happened"] = True
+                seg["suppress"] += 1
+                if settle_until_stable_s:
+                    # Poll until sustained-stable (+ optional gradient gate
+                    # rejecting flat loading placeholders); only the final
+                    # frame is recorded/sent (previously inline here).
+                    _quiet_needed = SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s
+                    _poll = SETTLE_POLL_S if settle_poll_s is None else settle_poll_s
+                    _waited = 0.0
+                    _quiet = 0.0
+                    _last_fp = None
+                    while _waited < settle_until_stable_s:
+                        _step = min(_poll, settle_until_stable_s - _waited)
+                        time.sleep(_step)
+                        _waited += _step
+                        try:
+                            _png = _timed_capture(seg, in_settle=True)
+                        except Exception:
+                            # Transient screenshot failure under rapid
+                            # polling: retry within the bound; expiring
+                            # first just sends no frame this turn.
+                            _quiet = 0.0
+                            continue
+                        _fp = frame_fingerprint(_png)
+                        _frac = (frame_change_fraction(_last_fp, _fp)
+                                 if _last_fp is not None and _fp is not None else None)
+                        if _frac is not None and _frac <= FRAME_UNCHANGED_THRESHOLD:
+                            _quiet += _step
+                        else:
+                            _quiet = 0.0
+                        _last_fp = _fp
+                        if _quiet >= _quiet_needed:
+                            if settle_min_gradient is None:
+                                break
+                            _grad = content_gradient(_png)
+                            if _grad is None or _grad >= settle_min_gradient:
+                                break
+                else:
+                    time.sleep(SETTLE_S if settle_s is None else settle_s)
+                    _png = _timed_capture(seg, in_settle=True)
+                seg["suppress"] -= 1
+                seg["settle_ns"] += time.monotonic_ns() - _settle_start
+                if _png is not None:
+                    sent_frame = True
+                    record({"turn": n, "kind": "frame", "path": str(_png)})
+                return _png
+
+            # BATCHPY: targets are ok non-say/done calls; batching applies
+            # only with >1 target (single-call turns unchanged, MD-B1/B3 in
+            # the docstring above).
+            _batch_targets = [i for i, c in enumerate(commands)
+                              if c.ok and c.verb not in ("say", "done")]
+            _batch_last = _batch_targets[-1] if _batch_targets else -1
+            _batch_on = bool(batch_capture and want_per_action and len(_batch_targets) > 1)
+            _turn_captured = False
+            _batch_pending = False
             for _ci, cmd in enumerate(commands):
                 _entry = seg["cmd_entries"][_ci] if _ci < len(seg.get("cmd_entries", [])) else None
                 if cmd.ok and cmd.verb == "done":
@@ -1385,7 +1470,15 @@ def run(
                                 "error": pending_error,
                             }
                         )
-                        results.append((obs, None))
+                        _refused_png = None
+                        if _batch_on and _batch_pending and not _turn_captured:
+                            # MD-B1: the batch's single deferred frame rides
+                            # on the refusal result so the model retries
+                            # looking at the post-batch screen.
+                            _refused_png = _settle_and_capture()
+                            _turn_captured = _refused_png is not None
+                            _batch_pending = False
+                        results.append((obs, _refused_png))
                         refused_done = True
                         break
                     verified = bool(done_check(done_summary, turns)) if done_check else False
@@ -1484,63 +1577,12 @@ def run(
                     actions_ok += 1
                 png = None
                 if want_per_action and cmd.ok and cmd.verb != "say":
-                    assert capture is not None  # checked above
-                    _settle_start = time.monotonic_ns()
-                    seg["settle_happened"] = True
-                    seg["suppress"] += 1
-                    if settle_until_stable_s:
-                        # Poll until the screen is sustained-stable (quiet
-                        # window) and, when a gradient gate is set, looks like
-                        # content rather than a flat loading placeholder;
-                        # bounded by settle_until_stable_s. Only the final
-                        # frame is recorded/sent: loading waypoints are
-                        # captured as polls but never visited states. A static
-                        # skeleton is stable too - the quiet window must exceed
-                        # the load dwell and/or the gradient gate must reject
-                        # it (Round-2 post-mortem, measured gradients in
-                        # framediff.content_gradient).
-                        _quiet_needed = SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s
-                        _poll = SETTLE_POLL_S if settle_poll_s is None else settle_poll_s
-                        _waited = 0.0
-                        _quiet = 0.0
-                        _last_fp = None
-                        while _waited < settle_until_stable_s:
-                            _step = min(_poll, settle_until_stable_s - _waited)
-                            time.sleep(_step)
-                            _waited += _step
-                            try:
-                                png = _timed_capture(seg, in_settle=True)
-                            except Exception:
-                                # Screenshot endpoints fail transiently under
-                                # rapid polling (measured in R2 screening,
-                                # OSWorldCaptureError storms): retry within
-                                # the bound instead of killing the trial; if
-                                # the bound expires first, png stays None and
-                                # the turn simply sends no frame.
-                                _quiet = 0.0
-                                continue
-                            _fp = frame_fingerprint(png)
-                            _frac = (frame_change_fraction(_last_fp, _fp)
-                                     if _last_fp is not None and _fp is not None else None)
-                            if _frac is not None and _frac <= FRAME_UNCHANGED_THRESHOLD:
-                                _quiet += _step
-                            else:
-                                _quiet = 0.0
-                            _last_fp = _fp
-                            if _quiet >= _quiet_needed:
-                                if settle_min_gradient is None:
-                                    break
-                                _grad = content_gradient(png)
-                                if _grad is None or _grad >= settle_min_gradient:
-                                    break
+                    if _batch_on and _ci != _batch_last:
+                        _batch_pending = True  # deferred: capture once after the last target
                     else:
-                        time.sleep(SETTLE_S if settle_s is None else settle_s)
-                        png = _timed_capture(seg, in_settle=True)
-                    seg["suppress"] -= 1
-                    seg["settle_ns"] += time.monotonic_ns() - _settle_start
-                    if png is not None:
-                        sent_frame = True
-                        record({"turn": n, "kind": "frame", "path": str(png)})
+                        png = _settle_and_capture()
+                        _turn_captured = png is not None
+                        _batch_pending = False
                 results.append((obs, png))
 
             if refused_done:
