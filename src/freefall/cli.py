@@ -320,7 +320,7 @@ def _run(args: argparse.Namespace) -> int:
             stuck_rescue=getattr(args, "stuck_rescue", False),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
-            grid_step=100 if getattr(args, "grid_overlay", False) else None,
+            grid_step=_grid_step(args),
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -400,7 +400,7 @@ def _voice(args: argparse.Namespace) -> int:
             stuck_rescue=getattr(args, "stuck_rescue", False),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
-            grid_step=100 if getattr(args, "grid_overlay", False) else None,
+            grid_step=_grid_step(args),
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -508,7 +508,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
-            grid_step=100 if getattr(args, "grid_overlay", False) else None,
+            grid_step=_grid_step(args),
             latency_path=latency_path,
             latency_header={
                 "model": args.model,
@@ -540,7 +540,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
-            grid_step=100 if getattr(args, "grid_overlay", False) else None,
+            grid_step=_grid_step(args),
             latency_path=latency_path,
         )
         print(f"latency: {latency_path}")
@@ -559,6 +559,23 @@ def _screenshot_scale(text: str) -> float:
     if not 0 < value <= 1:
         raise argparse.ArgumentTypeError(f"screenshot scale must be in (0, 1], got {text}")
     return value
+
+
+def _grid_step(args: argparse.Namespace) -> int | None:
+    """Effective grid step for --grid-overlay (IMPROVE-F adoption).
+
+    Explicit --grid-overlay/--no-grid-overlay always wins. Unset (None):
+    on only for Basalt F (Qwen4-35B-A3B) with thinking on - the one cell
+    with a measured ScreenSpot gain (F-on fewshot 73.9% -> 88.9%, control
+    reproduced 74.8%; F-off was neutral +0.7pt and stays ungridded)."""
+    overlay = getattr(args, "grid_overlay", None)
+    if overlay is None:
+        model = str(getattr(args, "model", "")).lower()
+        overlay = (
+            getattr(args, "thinking", "off") != "off"
+            and any(m in model for m in provider._BASALT_F_MODEL_IDS)
+        )
+    return 100 if overlay else None
 
 
 def _session_flags(p: argparse.ArgumentParser) -> None:
@@ -602,7 +619,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--stuck-rescue", action="store_true", help="instead of stopping at the no-progress breaker, reset the streaks up to 2x per run with an ERROR observation naming the repeated command (IMPROVE-A ablation; default off)")
     p.add_argument("--short-commands", action="store_true", help="ask the model for FlashCUA clicks (click!X,Y) instead of spaced text clicks (VIDEO-IMPL ablation; incompatible with --tools)")
     p.add_argument("--screenshot-scale", type=_screenshot_scale, default=1.0, help="downsize screenshots sent to the model by this factor, 0.5 = half width+height like the FlashCUA video (default 1.0 = full size; VIDEO-IMPL ablation)")
-    p.add_argument("--grid-overlay", action="store_true", help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (default off; IMPROVE-F ablation)")
+    p.add_argument("--grid-overlay", action=argparse.BooleanOptionalAction, default=None, help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (default: on only for Basalt F with thinking on, per IMPROVE-F ScreenSpot measurement; --no-grid-overlay restores off)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -638,7 +655,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
     eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
     eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (same flag/defaults as run/voice; default OFF per overfit-audit 2026-12-30)")
-    eval_cmd.add_argument("--grid-overlay", action="store_true", help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (default off; IMPROVE-F ablation)")
+    eval_cmd.add_argument("--grid-overlay", action=argparse.BooleanOptionalAction, default=None, help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (same default rule as run/voice; --no-grid-overlay restores off)")
     eval_cmd.add_argument("--stuck-rescue", action="store_true", help="reset no-progress streaks up to 2x per run with an ERROR observation instead of stopping (IMPROVE-A ablation; default off)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--latency-out", help="latency sidecar JSONL path (default runs/<stamp>-evalharness.latency.jsonl; mock: runs/evalharness-mock-<stamp>.latency.jsonl)")

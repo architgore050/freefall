@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from freefall import brain, provider
+from freefall import brain, cli, provider
 from freefall.prompt import grid_rules
 from freefall.provider import draw_grid_overlay, image_part
 
@@ -107,6 +107,27 @@ def test_brain_grid_rules_opt_in_only(tmp_path: Path):
 def test_grid_rules_text_has_step_and_axes():
     text = grid_rules(200)
     assert "200-unit" in text and "top edge" in text and "left edge" in text
+
+
+# --- cli default resolution (IMPROVE-F adoption) -----------------------------
+
+def test_cli_grid_step_default_resolution():
+    from argparse import Namespace
+
+    def ns(**kw):
+        base = {"grid_overlay": None, "thinking": "off", "model": "holo4-27b"}
+        base.update(kw)
+        return Namespace(**base)
+
+    # Unset: on only for Basalt F with thinking on (the measured cell).
+    assert cli._grid_step(ns(model="Qwen4-35B-A3B", thinking="on")) == 100
+    assert cli._grid_step(ns(model="Qwen4-35B-A3B", thinking="low")) == 100
+    assert cli._grid_step(ns(model="Qwen4-35B-A3B", thinking="off")) is None
+    assert cli._grid_step(ns(model="holo4-27b", thinking="on")) is None
+    assert cli._grid_step(ns()) is None
+    # Explicit flags always win.
+    assert cli._grid_step(ns(grid_overlay=True)) == 100
+    assert cli._grid_step(ns(grid_overlay=False, model="Qwen4-35B-A3B", thinking="on")) is None
 
 
 # --- Basalt effort alias -----------------------------------------------------
