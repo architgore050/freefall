@@ -7,6 +7,48 @@ def test_click():
     assert cmd.ok and cmd.verb == "click" and cmd.args == {"x": 100, "y": 200}
 
 
+def test_click_bracket_alias():
+    # RSI-G1: ``click [x, y]`` / ``click(x, y)`` spellings canonicalize to the
+    # plain click; bounds validation still applies.
+    for line in ("click [100, 200]", "click(100, 200)", "click [100,200]"):
+        (cmd,) = parse(line)
+        assert cmd.ok and cmd.args == {"x": 100, "y": 200}, line
+    (cmd,) = parse("click [1001, 200]")
+    assert cmd.error and cmd.error_kind == "out-of-range"
+    (cmd,) = parse("click [100, 200]", ("scroll",))
+    assert cmd.error and cmd.error_kind == "not-in-toolset"
+
+
+def test_click_native_dialect_coordinate():
+    # RSI-G1: Venus/Qwen native <tool_call> click block canonicalizes.
+    reply = ("<tool_call>\n<function=click>\n<parameter=coordinate>\n"
+             "[18, 18]\n</parameter>\n</function>\n</tool_call>")
+    (cmd,) = parse(reply)
+    assert cmd.ok and cmd.verb == "click" and cmd.args == {"x": 18, "y": 18}
+
+
+def test_click_native_dialect_computer_use_and_xy_params():
+    reply = ("<function=computer_use>\n<parameter=action>\nleft_click\n</parameter>\n"
+             "<parameter=coordinate>\n[238, 470]\n</parameter>\n</function>")
+    (cmd,) = parse(reply)
+    assert cmd.ok and cmd.args == {"x": 238, "y": 470}
+    reply2 = ("<tool_call>\n<function=click>\n<parameter=x>\n805,\n</parameter>\n"
+              "<parameter=y>\n312\n</parameter>\n</function>\n</tool_call>")
+    (cmd,) = parse(reply2)
+    assert cmd.ok and cmd.args == {"x": 805, "y": 312}
+
+
+def test_click_native_dialect_json_in_toolcall():
+    (cmd,) = parse('<tool_call>\n{"action": "click", "x": 253, "y": 296}\n</tool_call>')
+    assert cmd.ok and cmd.args == {"x": 253, "y": 296}
+
+
+def test_native_dialect_unrecognized_left_as_error():
+    # Other native functions are NOT guessed into commands (click-only scope).
+    cmds = parse("<tool_call>\n<function=scroll>\n<parameter=direction>\ndown\n</parameter>\n</function>\n</tool_call>")
+    assert all(not c.ok for c in cmds)
+
+
 def test_click_bad_coords():
     (cmd,) = parse("click a b")
     assert cmd.error and "integers" in cmd.error

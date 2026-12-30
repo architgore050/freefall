@@ -29,6 +29,7 @@ Parsing stops only after an *ok* ``done``; lines after it stay dropped
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass, field
 
 VERBS = ("click", "scroll", "type", "press", "open", "wait", "say", "done")
@@ -148,6 +149,15 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
                 error_kind="out-of-range",
             )
         return Command(verb="click", line=f"click {x} {y}", args={"x": x, "y": y})
+    # Bracket/paren click spelling alias (RSI-G1): ``click [x, y]`` /
+    # ``click(x, y)`` canonicalized to ``click x y`` before verb dispatch so
+    # the shared bounds/arg validation applies unchanged. Measured PE class
+    # for A (live traces: without the fewshot block every A failure was
+    # ``click [x, y]``). Must run before partition(): ``click(100,`` would
+    # otherwise become the verb.
+    m = re.match(r"click\s*[\[(]\s*(-?\d+)\s*,\s*(-?\d+)\s*[\])]\s*\.?$", line, re.I)
+    if m:
+        line = f"click {m.group(1)} {m.group(2)}"
     verb, _, _ = line.partition(" ")
     verb = verb.lower()
     if verb not in VERBS:
@@ -223,10 +233,74 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
     return Command(verb=verb, line=line, args={"text": arg}, warning=warning)
 
 
+# --- Native Qwen tool-call dialect canonicalization (RSI-G1) ---
+# Qwen-family fine-tunes (Agent-Venus measured; profile A's bench raws show
+# the same form) sometimes answer a plain-text prompt in their trained
+# tool-call dialect instead of a command line:
+#     <tool_call>\n<function=click>\n<parameter=coordinate>\n[18, 18]\n
+#     </parameter>\n</function>\n</tool_call>
+# or the computer_use variant (<function=computer_use> + <parameter=action>
+# left_click + coordinate), x/y <parameter> pairs, or JSON inside
+# <tool_call>. Canonicalize a *click* block to the plain ``click X Y`` line
+# (then the normal bounds validation applies); anything unrecognized is
+# left byte-identical for the existing error path. Scope is deliberately
+# click-only: that is the measured parse-error class (G-off ScreenSpot
+# 12/15 PE, A-off 4+/11 PE); other verbs stay unmapped rather than guessed.
+_TOOLCALL_BLOCK_RE = re.compile(
+    r"<tool_call>(.*?)</tool_call\s*>|<function=([\w]+)>(.*?)(?:</function\s*>|$)",
+    re.S,
+)
+_PARAM_RE = re.compile(r"<parameter=([\w]+)>(.*?)</parameter\s*>", re.S)
+_COORD_RE = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]")
+
+
+def _dialect_click_line(block: str, fn_name: str | None) -> str | None:
+    """Canonical ``click X Y`` line for a native-dialect click block, else None."""
+    params = {k: v.strip() for k, v in _PARAM_RE.findall(block)}
+    action = params.get("action", "")
+    if fn_name not in (None, "click", "computer_use", "left_click") and action not in (
+        "left_click",
+        "click",
+    ):
+        return None
+    if fn_name is None and not params and action not in ("left_click", "click"):
+        # <tool_call>{json}</tool_call> form: pull the JSON click out.
+        m = re.search(r'\{\s*"action"\s*:\s*"click"\s*,\s*"x"\s*:\s*(-?\d+)\s*,\s*"y"\s*:\s*(-?\d+)\s*\}', block)
+        if not m:
+            m = re.search(r'\{\s*"x"\s*:\s*(-?\d+)\s*,\s*"y"\s*:\s*(-?\d+)\s*\}', block)
+        return f"click {m.group(1)} {m.group(2)}" if m else None
+    if params.get("coordinate"):
+        m = _COORD_RE.search(params["coordinate"])
+        if m:
+            return f"click {m.group(1)} {m.group(2)}"
+    try:
+        return f"click {int(params['x'].rstrip(','))} {int(params['y'].rstrip(','))}"
+    except (KeyError, ValueError):
+        return None
+
+
+def _canonicalize_dialect(reply: str) -> str:
+    def repl(m: re.Match) -> str:
+        inner, fn_name = m.group(1), m.group(2)
+        if inner is not None and "<function=" in inner:
+            fm = re.search(r"<function=([\w]+)>(.*)", inner, re.S)
+            if not fm:
+                return m.group(0)
+            line = _dialect_click_line(fm.group(2), fm.group(1))
+        elif inner is not None:
+            line = _dialect_click_line(inner, None)
+        else:
+            line = _dialect_click_line(m.group(3) or "", fn_name)
+        return line if line is not None else m.group(0)
+
+    return _TOOLCALL_BLOCK_RE.sub(repl, reply)
+
+
 def parse(reply: str, allowed: tuple[str, ...] | None = None) -> list[Command]:
     """All command lines in a reply. Fenced blocks are unwrapped; prose lines
     come back as errored commands so the model is told they are not commands.
     ``allowed`` restricts the toolset (default: every verb in VERBS)."""
+    reply = _canonicalize_dialect(reply)
     commands: list[Command] = []
     in_fence = False
     for raw in reply.splitlines():
