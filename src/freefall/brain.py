@@ -25,6 +25,7 @@ from .prompt import (
     SHORT_COMMAND_RULES,
     TRAVERSAL_RULES,
     build_system,
+    grid_rules,
     task_message,
 )
 from .provider import image_part
@@ -53,6 +54,15 @@ SETTLE_S = 0.5
 # model's history as revisit-able states.
 SETTLE_POLL_S = 0.4
 SETTLE_QUIET_S = 1.6
+# IMPROVE-A stuck-rescue (default off): when the no-progress breaker would
+# stop the run, this many rescues per run instead reset the streaks and feed
+# back an ERROR observation ("you sent X three times; do the next step of
+# your plan with a different action, or finish honestly") with the current
+# frame. Evidence: the 2nd-repeat warning was ignored in all three
+# identical-command failures of the 2026-12-30 OSWorld-through-harness
+# batch (writer click x3, calc ctrl+z x3, chrome-grid click x3), while the
+# alt+tab ERROR refusal in run 20261226T161420 changed strategy next turn.
+STUCK_RESCUE_MAX = 2
 
 
 @dataclass
@@ -395,8 +405,10 @@ def run(
     settle_poll_s: float | None = None,
     numbers_first_prompt: bool = False,
     cycle_block_after: int = 0,
+    stuck_rescue: bool = False,
     short_commands: bool = False,
     screenshot_scale: float = 1.0,
+    grid_step: int | None = None,
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
@@ -427,6 +439,18 @@ def run(
     A turn containing an ok ``wait`` resets both streaks instead (HI-01,
     Audit A): waiting during a legit load produces unchanged frames by
     design, and repeated ``wait`` lines must not trip the breaker.
+
+    Stuck rescue (IMPROVE-A, ``stuck_rescue=True``, off by default): where the
+    no-progress breaker would stop the run (identical-command or
+    unchanged-frame streak at ``no_progress_limit``), up to
+    ``STUCK_RESCUE_MAX`` rescues per run instead reset both streaks and feed
+    back an ERROR observation naming the repeated command/reason and
+    telling the model to do the next step of its plan with a different
+    action, or finish honestly if the outcome is already on screen. The
+    rescue sets ``pending_error`` like other refusals (a following ``done``
+    must acknowledge it unless a successful action intervenes). After the
+    rescues are spent the breaker stops the run as before. Traced as
+    ``stuck_rescue`` entries; the terminal entry counts ``stuck_rescues``.
 
     Cycle memory (REPEAT-EXP-2, ``cycle_memory=True``, off by default): a
     post-action frame (near-)identical to a non-consecutive earlier frame
@@ -465,6 +489,11 @@ def run(
     that spelling always) and ``screenshot_scale`` (<1) downsizes only the
     image parts sent to the model - captured frames, fingerprints and the
     0-1000 click grid are unchanged.
+
+    Grid overlay (IMPROVE-F, default-off): ``grid_step`` (e.g. 100) draws a
+    labeled 0-1000 coordinate grid onto every image part sent to the model
+    and appends the grid rules to the system prompt; captured frames and
+    fingerprints are unchanged.
 
     Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
     a ``done`` claim is verified only when the caller-supplied ``done_check``
@@ -515,6 +544,8 @@ def run(
         raise ValueError("short_commands is a text-grammar form; it cannot combine with tools_mode=True")
     if not 0 < screenshot_scale <= 1:
         raise ValueError(f"screenshot_scale must be in (0, 1], got {screenshot_scale}")
+    if grid_step is not None and (grid_step <= 0 or 1000 % grid_step):
+        raise ValueError(f"grid_step must divide 1000 and be > 0, got {grid_step}")
     if compact_threshold_tokens < 0:
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
@@ -539,6 +570,8 @@ def run(
         system_text = f"{system_text}\n{NUMBER_FIRST_RULES}\n"
     if short_commands:
         system_text = f"{system_text}\n{SHORT_COMMAND_RULES}\n"
+    if grid_step is not None:
+        system_text = f"{system_text}\n{grid_rules(grid_step)}\n"
     messages: list[dict] = [
         {"role": "system", "content": system_text},
         {"role": "user", "content": task_message(task)},
@@ -813,6 +846,7 @@ def run(
     # (non-consecutive) frame is a cycle revisit: fed back to the model.
     seen_frames: list[tuple[int, FrameFingerprint | None, str | None]] = []
     cycle_revisits = 0
+    stuck_rescues = 0  # IMPROVE-A stuck-rescue rescues spent this run
     # Enforced cycle-break (REPEAT-EXP-2 Round 4, cycle_block_after>=2):
     # per-representative-state revisit counts + action keys blocked after the
     # threshold-th revisit of that state.
@@ -961,8 +995,10 @@ def run(
                 "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
                 "numbers_first_prompt": numbers_first_prompt,
                 "cycle_block_after": cycle_block_after,
+                "stuck_rescue": stuck_rescue,
                 "short_commands": short_commands,
                 "screenshot_scale": screenshot_scale,
+                "grid_step": grid_step,
             }
         )
         if want_initial:
@@ -981,7 +1017,7 @@ def run(
                 "content": [
                     {"type": "text", "text": task_message(task)},
                     {"type": "text", "text": "This is what the screen looks like right now."},
-                    _timed_image_part(_seg0, png, scale=screenshot_scale),
+                    _timed_image_part(_seg0, png, scale=screenshot_scale, grid_step=grid_step),
                 ],
             }
             _emit_turn(0, _seg0)
@@ -1246,7 +1282,7 @@ def run(
                         if png is not None:
                             messages.append({"role": "user", "content": [
                                 {"type": "text", "text": "This is what the screen looks like after the tool was executed."},
-                                _timed_image_part(seg, png, scale=screenshot_scale),
+                                _timed_image_part(seg, png, scale=screenshot_scale, grid_step=grid_step),
                             ]})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
@@ -1265,7 +1301,7 @@ def run(
                                 "type": "text",
                                 "text": "This is what the screen looks like after the tool was executed.",
                             })
-                            content.append(_timed_image_part(seg, png, scale=screenshot_scale))
+                            content.append(_timed_image_part(seg, png, scale=screenshot_scale, grid_step=grid_step))
                         messages.append({"role": "user", "content": content})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
@@ -1612,7 +1648,41 @@ def run(
                         reason = f"{same_frame_streak} consecutive turns with an unchanged screen"
                         if change_fraction is not None:
                             reason += f" (change={change_fraction:.4f} <= {FRAME_UNCHANGED_THRESHOLD})"
-                    if reason:
+                    if reason and stuck_rescue and stuck_rescues < STUCK_RESCUE_MAX:
+                        # IMPROVE-A stuck rescue: the 2nd-repeat warning above
+                        # is appended to a success observation and was ignored
+                        # in the OSWorld identical-command failures; an ERROR
+                        # observation (the alt+tab refusal shape) is the text
+                        # that demonstrably changes the next action. Reset the
+                        # streaks and let the run continue with the current
+                        # frame; the breaker still stops it once rescues spend.
+                        stuck_rescues += 1
+                        _repeated = "; ".join(c.line for c in commands if c.ok) or reason
+                        _feedback = (
+                            f"ERROR: stuck rescue {stuck_rescues}/{STUCK_RESCUE_MAX}: "
+                            f"the no-progress breaker would stop this run now "
+                            f"({reason}; repeated: {_repeated}). The repeated action "
+                            "is refused as a plan: do the NEXT step of your plan "
+                            "with a different action (look at the frame you just "
+                            "received - if it shows a menu, dialog or field your "
+                            "repeated action was meant to open, use it), or, if the "
+                            "task outcome is already on screen, finish honestly "
+                            "with done/say. Do not resend the repeated command."
+                        )
+                        turn.observations.append(_feedback)
+                        record({"turn": n, "kind": "stuck_rescue", "rescue_number": stuck_rescues,
+                                "reason": reason, "text": _feedback})
+                        if results:
+                            _obs_r, _png_r = results[-1]
+                            results[-1] = (f"{_obs_r}\n{_feedback}", _png_r)
+                        pending_error = _feedback
+                        pending_error_verb = next(
+                            (c.verb for c in commands if c.ok), None
+                        )
+                        same_cmd_streak = 0
+                        same_frame_streak = 0
+                        prev_cmd_key = None
+                    elif reason:
                         result.stopped = "no_progress"
                         result.summary = f"no progress: {reason}"
                         record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
@@ -1720,6 +1790,8 @@ def run(
                     "cycle_revisits": cycle_revisits,
                     "cycle_block_after": cycle_block_after,
                     "cycle_blocks": cycle_blocks,
+                    "stuck_rescue": stuck_rescue,
+                    "stuck_rescues": stuck_rescues,
                     "elapsed_s": round(time.monotonic() - started, 3),
                     "max_turns": max_turns,
                     "max_wall_time_s": max_wall_time_s,

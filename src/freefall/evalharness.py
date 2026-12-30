@@ -28,7 +28,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import NUMBER_FIRST_RULES, build_system
+from .prompt import NUMBER_FIRST_RULES, build_system, grid_rules
 from .provider import THINKING_MODES
 
 # Dev-side ablation prompt ONLY (not a product variant): the tool ships ONE
@@ -286,6 +286,8 @@ def run_task(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = True,
+    grid_step: int | None = None,
+    stuck_rescue: bool = False,
     latency_path: Path | None = None,
     latency_header: dict | None = None,
 ) -> dict:
@@ -315,6 +317,8 @@ def run_task(
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
     # handed; the row sha must describe the prompt actually sent.
     effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
+    if grid_step is not None:
+        effective_system = f"{effective_system}\n{grid_rules(grid_step)}\n"
     seen: list[list[dict]] = []
 
     def recording_chat(messages: list[dict]) -> str:
@@ -340,6 +344,8 @@ def run_task(
             "settle_min_gradient": settle_min_gradient,
             "settle_poll_s": settle_poll_s,
             "numbers_first_prompt": numbers_first_prompt,
+            "stuck_rescue": stuck_rescue,
+            "grid_step": grid_step,
         }
         try:
             result = brain.run(
@@ -364,6 +370,8 @@ def run_task(
                 settle_min_gradient=settle_min_gradient,
                 settle_poll_s=settle_poll_s,
                 numbers_first_prompt=numbers_first_prompt,
+                stuck_rescue=stuck_rescue,
+                grid_step=grid_step,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
@@ -416,6 +424,8 @@ def run_all(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = True,
+    grid_step: int | None = None,
+    stuck_rescue: bool = False,
     latency_path: Path | None = None,
     latency_header: dict | None = None,
 ) -> list[dict]:
@@ -442,6 +452,8 @@ def run_all(
                     settle_min_gradient=settle_min_gradient,
                     settle_poll_s=settle_poll_s,
                     numbers_first_prompt=numbers_first_prompt,
+                    stuck_rescue=stuck_rescue,
+                    grid_step=grid_step,
                     latency_path=latency_path,
                     latency_header=latency_header,
                 )

@@ -317,8 +317,10 @@ def _run(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
+            stuck_rescue=getattr(args, "stuck_rescue", False),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
+            grid_step=100 if getattr(args, "grid_overlay", False) else None,
         )
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
@@ -395,8 +397,10 @@ def _voice(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
+            stuck_rescue=getattr(args, "stuck_rescue", False),
             short_commands=getattr(args, "short_commands", False),
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
+            grid_step=100 if getattr(args, "grid_overlay", False) else None,
         )
     except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
@@ -472,6 +476,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            stuck_rescue=getattr(args, "stuck_rescue", False),
         )
 
         def capture_factory(task, ablation):
@@ -502,6 +507,8 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            stuck_rescue=getattr(args, "stuck_rescue", False),
+            grid_step=100 if getattr(args, "grid_overlay", False) else None,
             latency_path=latency_path,
             latency_header={
                 "model": args.model,
@@ -532,6 +539,8 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_min_gradient=getattr(args, "settle_min_gradient", None),
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
+            stuck_rescue=getattr(args, "stuck_rescue", False),
+            grid_step=100 if getattr(args, "grid_overlay", False) else None,
             latency_path=latency_path,
         )
         print(f"latency: {latency_path}")
@@ -575,10 +584,11 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
     # REPEAT-EXP-2 combo (confirmation §12.3-12.4 + flip-check 2026-12-28):
-    # cycle-memory + settle-until-stable + numbers-first are DEFAULT ON for
-    # run/voice; thinking stays OFF (combo-nothinking == combo in the
-    # confirmation). Opt out with --no-cycle-memory / --no-numbers-first-prompt
-    # / --settle-until-stable-s 0. Settle adds a bounded wait per action
+    # cycle-memory + settle-until-stable are DEFAULT ON for run/voice;
+    # numbers-first reverted to opt-in by overfit-audit 2026-12-30 (fitted-
+    # to-bench, never isolated). Thinking stays OFF (combo-nothinking ==
+    # combo in the confirmation). Opt out with --no-cycle-memory /
+    # --settle-until-stable-s 0.
     # (min ~2.7s of polling at the tested params, cap 8s; VM confirmation:
     # median trial wall 123s -> 156s despite turns 23 -> 15).
     p.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (default on; --no-cycle-memory restores off)")
@@ -587,10 +597,12 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6 = tested combo)")
     p.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling; default 4.5 = tested combo)")
     p.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9 = tested combo; 0.4 storms slow screenshot endpoints)")
-    p.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; default on; --no-numbers-first-prompt restores off)")
+    p.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; default OFF per overfit-audit 2026-12-30: fitted-to-bench, never isolated; --numbers-first-prompt opts in)")
     p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
+    p.add_argument("--stuck-rescue", action="store_true", help="instead of stopping at the no-progress breaker, reset the streaks up to 2x per run with an ERROR observation naming the repeated command (IMPROVE-A ablation; default off)")
     p.add_argument("--short-commands", action="store_true", help="ask the model for FlashCUA clicks (click!X,Y) instead of spaced text clicks (VIDEO-IMPL ablation; incompatible with --tools)")
     p.add_argument("--screenshot-scale", type=_screenshot_scale, default=1.0, help="downsize screenshots sent to the model by this factor, 0.5 = half width+height like the FlashCUA video (default 1.0 = full size; VIDEO-IMPL ablation)")
+    p.add_argument("--grid-overlay", action="store_true", help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (default off; IMPROVE-F ablation)")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -625,7 +637,9 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
     eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
     eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
-    eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=True, help="append numbers-first traversal rules (same flag/defaults as run/voice; --no-numbers-first-prompt for combo-off)")
+    eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (same flag/defaults as run/voice; default OFF per overfit-audit 2026-12-30)")
+    eval_cmd.add_argument("--grid-overlay", action="store_true", help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (default off; IMPROVE-F ablation)")
+    eval_cmd.add_argument("--stuck-rescue", action="store_true", help="reset no-progress streaks up to 2x per run with an ERROR observation instead of stopping (IMPROVE-A ablation; default off)")
     eval_cmd.add_argument("--ablation", help="comma list to run only these (default: all)")
     eval_cmd.add_argument("--latency-out", help="latency sidecar JSONL path (default runs/<stamp>-evalharness.latency.jsonl; mock: runs/evalharness-mock-<stamp>.latency.jsonl)")
     eval_cmd.add_argument("--out", help="JSONL output (default runs/evalharness-<timestamp>.jsonl)")

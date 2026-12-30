@@ -35,7 +35,70 @@ class ProviderError(RuntimeError):
         self.retryable = retryable
 
 
-def image_part(png: Path, *, scale: float = 1.0) -> dict:
+_GRID_FONT_CANDIDATES = (
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+)
+
+
+def draw_grid_overlay(raw: bytes, step: int = 100) -> bytes:
+    """PNG bytes with a 0-1000 coordinate grid drawn on top (IMPROVE-F).
+
+    Lines every ``step`` grid units on both axes, numeric labels along the
+    top (x) and left (y) edges. Lines are semi-transparent so UI underneath
+    stays visible; labels sit on opaque backing. Raises on undecodable
+    input - callers decide the fallback (``image_part`` sends originals).
+    """
+    if not step or step <= 0 or 1000 % step:
+        raise ValueError(f"grid step must divide 1000 and be > 0, got {step}")
+    import io
+
+    from PIL import Image, ImageDraw, ImageFont
+
+    with Image.open(io.BytesIO(raw)) as im:
+        base = im.convert("RGB")
+    w, h = base.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    lw = max(2, w // 1000)
+    font_size = max(12, min(48, w // 72))
+    font = None
+    for candidate in _GRID_FONT_CANDIDATES:
+        try:
+            font = ImageFont.truetype(candidate, font_size)
+            break
+        except Exception:
+            continue
+    if font is None:
+        try:
+            font = ImageFont.load_default(size=font_size)
+        except TypeError:  # older Pillow: bitmap default font
+            font = ImageFont.load_default()
+    line_rgba = (255, 48, 64, 170)
+    for v in range(0, 1001, step):
+        x = round(v / 1000.0 * (w - 1))
+        y = round(v / 1000.0 * (h - 1))
+        draw.line([(x, 0), (x, h - 1)], fill=line_rgba, width=lw)
+        draw.line([(0, y), (w - 1, y)], fill=line_rgba, width=lw)
+    pad = max(2, font_size // 6)
+    for v in range(0, 1001, step):
+        label = str(v)
+        x = round(v / 1000.0 * (w - 1))
+        y = round(v / 1000.0 * (h - 1))
+        # x label along the top edge (clamped inside), y label along the left.
+        lx = min(max(x + pad, 0), max(0, w - 4 * font_size))
+        draw.rectangle([lx, 0, lx + 4 * font_size, font_size + 2 * pad], fill=(0, 0, 0, 210))
+        draw.text((lx + pad, pad), label, fill=(255, 255, 0, 255), font=font)
+        ly = min(max(y + pad, 0), max(0, h - font_size - 2 * pad))
+        draw.rectangle([0, ly, 4 * font_size, ly + font_size + 2 * pad], fill=(0, 0, 0, 210))
+        draw.text((pad, ly + pad), label, fill=(255, 255, 0, 255), font=font)
+    out = Image.alpha_composite(base.convert("RGBA"), overlay).convert("RGB")
+    buf = io.BytesIO()
+    out.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def image_part(png: Path, *, scale: float = 1.0, grid_step: int | None = None) -> dict:
     """One OpenAI ``image_url`` content part for a local PNG, as a data URL.
 
     ``scale`` (0, 1] downsizes the image sent to the model (FlashCUA trick
@@ -43,22 +106,32 @@ def image_part(png: Path, *, scale: float = 1.0) -> dict:
     per-click latency on big targets). ``1.0`` sends the file bytes
     unchanged - the historical behavior. Coordinates are unaffected: the
     model reasons on the 0-1000 grid, executors map via the real display
-    size. Undecodable images fall back to the original bytes."""
+    size. Undecodable images fall back to the original bytes.
+
+    ``grid_step`` (IMPROVE-F, default None = off) draws a labeled 0-1000
+    coordinate grid every ``grid_step`` units onto the sent image only;
+    the captured frame is untouched. Falls back to the ungridded bytes on
+    any draw failure, same as the scale path."""
     if not 0 < scale <= 1:
         raise ValueError(f"screenshot scale must be in (0, 1], got {scale}")
+    if grid_step is not None and (grid_step <= 0 or 1000 % grid_step):
+        raise ValueError(f"grid step must divide 1000 and be > 0, got {grid_step}")
     raw = Path(png).read_bytes()
-    if scale < 1.0:
+    if scale < 1.0 or grid_step is not None:
         try:
             import io
 
             from PIL import Image
 
-            with Image.open(io.BytesIO(raw)) as im:
-                w, h = im.size
-                small = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
-                buf = io.BytesIO()
-                small.save(buf, format="PNG")
-            raw = buf.getvalue()
+            if scale < 1.0:
+                with Image.open(io.BytesIO(raw)) as im:
+                    w, h = im.size
+                    small = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+                    buf = io.BytesIO()
+                    small.save(buf, format="PNG")
+                raw = buf.getvalue()
+            if grid_step is not None:
+                raw = draw_grid_overlay(raw, grid_step)
         except Exception:
             pass  # fake/undecodable frame in tests: send original bytes
     data = base64.b64encode(raw).decode("ascii")
@@ -94,12 +167,24 @@ def _post(url: str, body: bytes, timeout_s: float) -> dict:
 THINKING_MODES = ("off", "on", "low", "medium", "xhigh")
 
 
-def _thinking_kwargs(mode: str) -> dict:
+# Basalt's Qwen4 dialect knows efforts [xhigh, high, low, none] and maps
+# medium -> high server-side (engines/src/basalt/serve/models/qwen4.py
+# effort_level). The harness must not claim "medium" on the wire for that
+# server: when the model id is Basalt's F id, medium is sent as high so the
+# model-io log records the effort actually served. llama.cpp servers (A/B/D)
+# keep medium untouched.
+_BASALT_F_MODEL_IDS = ("qwen4-35b-a3b",)
+
+
+def _thinking_kwargs(mode: str, model: str = "") -> dict:
     if mode not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {mode!r} (want one of {THINKING_MODES})")
     if mode == "off":
         return {"enable_thinking": False}
-    return {"enable_thinking": True, "reasoning_effort": "xhigh" if mode == "on" else mode}
+    effort = "xhigh" if mode == "on" else mode
+    if effort == "medium" and any(m in model.lower() for m in _BASALT_F_MODEL_IDS):
+        effort = "high"
+    return {"enable_thinking": True, "reasoning_effort": effort}
 
 
 def _ms(ns_delta: int) -> float:
@@ -236,7 +321,7 @@ def chat(
         "temperature": temperature,
         "stream": False,
         # request-level only: the served template reads enable_thinking
-        "chat_template_kwargs": _thinking_kwargs(thinking),
+        "chat_template_kwargs": _thinking_kwargs(thinking, model),
     }
     # Sampling ablation (REPEAT-EXP-2): sent only when set, so the default
     # wire format is unchanged; the model-io log records them verbatim.

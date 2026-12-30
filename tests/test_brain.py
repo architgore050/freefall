@@ -70,6 +70,39 @@ def test_no_progress_stops_after_3_identical_command_turns(tmp_path: Path):
     assert '"reason": "no_progress"' in (tmp_path / "t.jsonl").read_text()
 
 
+def test_stuck_rescue_continues_past_the_breaker(tmp_path: Path):
+    # IMPROVE-A: with stuck_rescue, the 3rd identical turn resets the streak
+    # with an ERROR observation instead of stopping; a different action then
+    # clears the pending error and the run can finish.
+    seen, execute = recorder()
+    replies = ["press return"] * 3 + ["press up", 'done "recovered"']
+    result = brain.run(
+        "loop", scripted(replies), execute, max_turns=10,
+        trace_path=tmp_path / "t.jsonl", stuck_rescue=True,
+    )
+    assert result.stopped == "done_unverified"
+    assert len(result.turns) == 5
+    text = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "stuck_rescue"' in text
+    assert '"stuck_rescues": 1' in text
+    assert "stuck rescue 1/2" in text
+
+
+def test_stuck_rescue_spends_out_then_breaker_stops(tmp_path: Path):
+    seen, execute = recorder()
+    result = brain.run(
+        "loop", scripted(["press return"] * 12), execute, max_turns=20,
+        trace_path=tmp_path / "t.jsonl", stuck_rescue=True,
+    )
+    assert result.stopped == "no_progress"
+    # 3 identical turns per episode: rescue resets after turns 3 and 6, the
+    # third episode stops at turn 9 (STUCK_RESCUE_MAX = 2).
+    assert len(result.turns) == 9
+    text = (tmp_path / "t.jsonl").read_text()
+    assert text.count('"kind": "stuck_rescue"') == 2
+    assert '"stuck_rescues": 2' in text
+
+
 def test_no_progress_stops_after_3_unchanged_frames(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
     taken = []

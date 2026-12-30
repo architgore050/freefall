@@ -40,6 +40,34 @@ class _FakeOSWorldController:
         return self._size
 
 
+def test_vm_wait_default_dispatches_noop_wait_action(tmp_path):
+    # IMPROVE-A baseline: real_wait off keeps the historical dispatch (the
+    # upstream controller no-ops WAIT, so no real time passes).
+    import time as _time
+
+    ctl = _FakeOSWorldController()
+    ex = computer.OSWorldExecutor(ctl, tmp_path / "frames", (1920, 1080))
+    cmd = parse("wait 2")[0]
+    t0 = _time.monotonic()
+    obs = ex.run(cmd)
+    assert _time.monotonic() - t0 < 1.0
+    assert ctl.actions == [{"action_type": "WAIT", "duration": 2}]
+    assert obs == "waited 2s"
+
+
+def test_vm_real_wait_sleeps_without_dispatching(tmp_path):
+    import time as _time
+
+    ctl = _FakeOSWorldController()
+    ex = computer.OSWorldExecutor(ctl, tmp_path / "frames", (1920, 1080), real_wait=True)
+    cmd = parse("wait 0.3")[0]
+    t0 = _time.monotonic()
+    obs = ex.run(cmd)
+    assert _time.monotonic() - t0 >= 0.25
+    assert ctl.actions == []
+    assert obs == "waited 0.3s"
+
+
 class _FakeEnv:
     def __init__(self, controller=None, size=(1920, 1080)):
         self.controller = controller or _FakeOSWorldController(size)

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time as _time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -96,6 +97,13 @@ class OSWorldExecutor:
     controller: object
     frames_dir: Path
     screen_size: tuple[int, int] | None = None
+    # IMPROVE-A (default off until measured): the OSWorld python controller
+    # silently no-ops WAIT actions (desktop_env/controllers/python.py early
+    # return), so the default ``wait`` path reported "waited Ns" without
+    # waiting - unlike host Live.wait, which sleeps for real. With
+    # ``real_wait`` the VM executor sleeps host-side for the requested
+    # seconds (the guest simply idles) and the observation becomes true.
+    real_wait: bool = False
     _n: int = field(default=0, init=False)
 
     def _size(self) -> tuple[int, int]:
@@ -169,9 +177,12 @@ class OSWorldExecutor:
                 launch(code)
                 return f"scrolled {cmd.args['direction']} {ticks}{suffix_for(cmd, posted=True)}"
             if cmd.verb == "wait":
-                self.controller.execute_action(
-                    {"action_type": "WAIT", "duration": cmd.args["seconds"]}
-                )
+                if self.real_wait:
+                    _time.sleep(cmd.args["seconds"])
+                else:
+                    self.controller.execute_action(
+                        {"action_type": "WAIT", "duration": cmd.args["seconds"]}
+                    )
                 return f"waited {cmd.args['seconds']:g}s"
             if cmd.verb == "open":
                 launch = getattr(self.controller, "execute_python_command", None)
@@ -335,6 +346,7 @@ class VmComputer:
         *,
         env=None,
         controller=None,
+        real_wait: bool = False,
         screen_size: tuple[int, int] | None = None,
         env_factory=None,
         task_config: dict | None = None,
@@ -354,6 +366,7 @@ class VmComputer:
         )
         self.env = env
         self.controller = controller
+        self.real_wait = real_wait
         self._screen_size = screen_size
         self._env_factory = env_factory
         self.task_config = task_config
@@ -406,7 +419,7 @@ class VmComputer:
                 size = _norm_screen_size(self.env.vm_screen_size)
             except Exception:
                 size = None  # executor queries the controller lazily (existing behaviour)
-        self.executor = OSWorldExecutor(controller, self.frames_dir, size)
+        self.executor = OSWorldExecutor(controller, self.frames_dir, size, real_wait=self.real_wait)
         self._closed = False
         print(f"computer: vm ({self.provider_name}/{self.os_type}, snapshot={self.snapshot_name})")
 

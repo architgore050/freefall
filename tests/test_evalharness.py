@@ -60,8 +60,8 @@ def test_mock_baseline_runs_through_brain_run():
     # HI-09: in DryRun the done claim is unverified - claimed, not done.
     assert row["done_claimed"] and not row["done"] and row["stopped"] == "done_unverified"
     assert row["turns"] == 2
-    # Default combo on: numbers-first rules appended, as cli.run sends.
-    assert chat.seen[0][0]["content"] == SYSTEM + NUMBERS_FIRST_SUFFIX
+    # Default combo on: numbers-first OFF (overfit-audit), prompt == SYSTEM.
+    assert chat.seen[0][0]["content"] == SYSTEM
 
 
 def test_restricted_tools_ablation_fails_the_click_task():
@@ -101,7 +101,7 @@ def test_minimal_prompt_ablation_sends_the_minimal_prompt():
     row = evalharness.run_task(
         task, chat, ablation=evalharness.Ablation("minimal-prompt", prompt_variant="minimal")
     )
-    assert chat.seen[0][0]["content"] == evalharness.MINIMAL_PROMPT + NUMBERS_FIRST_SUFFIX
+    assert chat.seen[0][0]["content"] == evalharness.MINIMAL_PROMPT
     assert row["prompt_sha256"] != evalharness.run_task(task, evalharness.mock_chat_factory(task))[
         "prompt_sha256"
     ]
@@ -155,7 +155,7 @@ def test_evalharness_and_cli_run_send_identical_messages(tmp_path: Path, monkeyp
     # DryRun trace went to runs/<stamp>.jsonl under tmp_path (chdir above).
 
     assert sent and sent[0] == eval_first
-    assert sent[0][0]["content"] == SYSTEM + NUMBERS_FIRST_SUFFIX
+    assert sent[0][0]["content"] == SYSTEM
     assert sent[0][1]["content"] == f"Task: {task_text}"
 
 
@@ -174,11 +174,11 @@ def test_combo_defaults_on_and_recorded_per_row():
     task = evalharness.TASKS[0]
     chat = evalharness.mock_chat_factory(task)
     row = evalharness.run_task(task, chat)
-    assert row["cycle_memory"] is True and row["numbers_first_prompt"] is True
+    assert row["cycle_memory"] is True and row["numbers_first_prompt"] is False
     assert row["settle_until_stable_s"] == 8.0 and row["settle_quiet_s"] == 1.6
     assert row["settle_min_gradient"] == 4.5 and row["settle_poll_s"] == 0.9
     assert row["prompt_sha256"] == hashlib.sha256(
-        (SYSTEM + NUMBERS_FIRST_SUFFIX).encode()
+        SYSTEM.encode()
     ).hexdigest()[:12]
     # Explicit opt-out restores the pre-flip prompt/regime exactly.
     off_chat = evalharness.mock_chat_factory(task)
@@ -212,7 +212,7 @@ def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
     monkeypatch.setattr(cli, "_voice", fake_voice)
     monkeypatch.setattr(cli, "_evalharness", fake_eval)
     combo = dict(
-        cycle_memory=True, numbers_first_prompt=True, settle_until_stable_s=8.0,
+        cycle_memory=True, numbers_first_prompt=False, settle_until_stable_s=8.0,
         settle_quiet_s=1.6, settle_min_gradient=4.5, settle_poll_s=0.9,
     )
     assert cli.main(["run", "--text", "x"]) == 0

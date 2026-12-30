@@ -131,6 +131,23 @@ Short-command rules (FlashCUA form):
   3``, ``type "text"``, ``press return``, ``done SUMMARY``)."""
 
 
+# IMPROVE-F ablation (--grid-overlay): appended only when grid_step is set,
+# so the default prompt is unchanged. Tells the model the sent screenshot
+# carries a drawn coordinate grid (labels on the top/left edges) so it can
+# read click coordinates off the grid lines instead of estimating them.
+def grid_rules(step: int) -> str:
+    return (
+        "Coordinate grid:\n"
+        f"- The screenshot you receive has a {step}-unit coordinate grid drawn "
+        "on it: vertical lines are x, horizontal lines are y, on the same "
+        "0-1000 grid your clicks use. Numbers along the top edge are x "
+        "values, numbers along the left edge are y values.\n"
+        "- To click a target, find the grid lines bracketing it and read "
+        "its coordinates off them; interpolate between lines when the "
+        "target sits between two lines."
+    )
+
+
 # REPEAT-EXP-2 ablation (--traversal-prompt): systematic-traversal rules,
 # appended only when the flag is set so the default prompt is unchanged.
 # Targets the reload-loop cycle in run 20261226T161420, where the model
