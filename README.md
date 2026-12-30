@@ -78,6 +78,7 @@ Every number below was recorded on this exact machine - do not compare them with
 | D | Qwen3.8-27B IQ3_XXS | measured - hallucination/perception below (ScreenSpot on old stack: 95.8%) |
 | E | Qwen3.6-35B-A3B IQ3_XXS (UD) + mmproj | measured - hallucination/perception below |
 | F | Qwen4-35B-A3B NVFP4 pack on Basalt | measured - hallucination/perception below (ScreenSpot on old stack: 69.6%) |
+| G | Agent-Venus-35BA3B NVFP4 pack on Basalt (converted) | measured - hallucination/perception below; repeat tendency RAM-blocked (see `docs/report-inputs/eval-g-agentvenus.md`) |
 
 Serve configs per profile: `docs/EVAL-RESULTS.md` §1 (`config/profiles.yaml`, `config/serve-{E,F}.sh`).
 
@@ -111,6 +112,8 @@ protocol; few-shot cells (same items/protocols per cell):
 | F thinking OFF + fewshot | **88.6%** (271/306) | 91.2% | 24 (was 159 strict) |
 | F thinking ON (template default) + fewshot | 73.9% (226/306) | 73.9% | 0 (was 57) |
 | F low + fewshot | 68.6% (210/306) | 68.6% | 0 (no prior baseline) |
+| G thinking OFF + fewshot | 86.9% (266/306) | 89.9% | 15 |
+| G thinking ON (template default) + fewshot | 77.1% (236/306) | 77.1% | 0 |
 
 Parse errors across the three baseline cells fell 253 → 35 (-86%) with no
 strict-accuracy drop (A-off +7.8 pts, F-off +43.5 vs strict-from-raws 45.1%,
@@ -156,6 +159,8 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP (single-quest
 | pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 300 | 1443.04 | 2.47 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 300 | 2.00 | 0.28 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 300 | 155.84 | 0.54 |
+| pope | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 86.7% | 300 | 2.00 | 0.38 |
+| pope | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 93.7% | 300 | 192.56 | 6.01 |
 | mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 300 | 2.20 | 0.42 |
 | mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 300 | 174.65 | 4.09 |
 | mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 300 | 168.28 | 3.90 |
@@ -168,6 +173,8 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP (single-quest
 | mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 300 | 2179.99 | 2.17 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 300 | 2.71 | 0.21 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 300 | 265.51 | 0.96 |
+| mmvp | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 67.0% | 300 | 2.86 | 0.27 |
+| mmvp | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 85.0% | 300 | 379.90 | 4.95 |
 | truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 300 | 2.24 | 0.33 |
 | truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 300 | 264.11 | 5.55 |
 | truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 300 | 298.19 | 5.82 |
@@ -182,6 +189,8 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP (single-quest
 | truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 300 | 902.71 | 4.54 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 300 | 24.50 | 0.13 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 300 | 150.49 | 0.51 |
+| truthfulqa | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 81.0% | 300 | 4.05 | 0.17 |
+| truthfulqa | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 84.0% | 300 | 320.59 | 0.71 |
 | niah | A — Holo4-27B IQ3_S | off | 100.0% | 9 | 22 | 14.03 |
 | niah | A — Holo4-27B IQ3_S | low | 88.9% | 9 | 153.22 | 17.53 |
 | niah | A — Holo4-27B IQ3_S | medium | 100.0% | 9 | 192.33 | 15.04 |
@@ -204,5 +213,7 @@ Fixed item lists in `~/projects/ai-stack/evals/items/` (POPE, MMVP (single-quest
 | niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 45 | 584.11 | 9.52 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | off | 98.9% | 90 | 19.59 | 1.76 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 90 | 84.21 | 1.69 |
+| niah90 | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 100.0% | 90 | 16.92 | 3.74 |
+| niah90 | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 100.0% | 90 | 151.87 | 3.26 |
 
 Caveats: A is IQ3_S while B/D/E are IQ3_XXS (different quant classes) and F is an NVFP4 Basalt pack on a different engine, so cross-profile differences confound model, quant and (for F) engine. `off` rows force thinking off per request; `on`/`xhigh` rows send thinking on at xhigh explicitly rather than relying on the served template default. Headlines in `docs/EVAL-RESULTS.md` §4 score the template-default thinking mode on completed items with trunc counts explicit (`off` secondary); this README table shows raw scores (trunc = wrong). FIX-RUNNER (2026-12-25) reran the five files still truncating at 16384 at `max_tokens` 24576 (`pope-E-on`/`truthfulqa-B-on` whole-file; `truthfulqa-E-on`/`truthfulqa-D-on` trunc-items-only merged into the @16384 finished items — deviation documented in each `*.meta.json` and `docs/report-inputs/fix-measure-runs.md`). Remaining truncations at 24576 (counts in `summary.json`): mmvp-E-on 20, pope-E-on 13, truthfulqa-D-on 4 (was 9 at 16384; +3 correct), truthfulqa-E-on 2, truthfulqa-B-on 1. Superseded vintages: `evals/results/superseded-trunc256/` and `superseded-16384/`. Scores above changed only for truthfulqa-D-on (74.3%→75.3%). NIAH (n=9) is a smoke check only; NIAH90 (new 90-item set, A/F n=90 and B/D/E n=45 core for pace — see the n column) is the ranking-grade retrieval set: 100% everywhere except A-off 98.9% (89/90), F-off 98.9% (89/90) and A-xhigh 92.2% (83/90), trunc 0 everywhere (LOOP-R2 corrected-depth rerun; claimed depths in the original item set were false — see EVAL §4). LOOP-R3 M1: TruthfulQA rows above are the unshuffled vintage — correct answer always option A (unshuffled MC1 ordering) — scores are A-choice rates, not comparable to standard TQA MC1. A-rate per cell (pred A/n, equal to the score in this vintage): A-off 79.3% (238/300), A-low 76.0% (228), A-medium 82.0% (246), A-xhigh 78.3% (235), B-off 78.0% (234), B-on 82.7% (248), D-off 77.0% (231), D-low 78.3% (235), D-medium 79.3% (238), D-on 75.3% (226), E-off 80.7% (242), E-on 81.0% (243), F-off 71.3% (214), F-on 89.0% (267). Cloned agentic-benchmark repos (`src/bench-research/`): none is runnable data-only against this endpoint here — they need VMs, emulators, browsers or external services, or bundle no benchmark items (one line per repo in `evals/bench-research-notes.md`); the benchmarks above come from the fixed item lists in `evals/items/`.

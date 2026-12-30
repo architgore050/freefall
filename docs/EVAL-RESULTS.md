@@ -305,16 +305,19 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | pope | D — Qwen3.8-27B IQ3_XXS | 92.7% raw · 92.7% completed (278/300) | 88.0% raw · 88.0% completed (264/300) | 300 |
 | pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 91.3% raw · 95.5% completed (274/287, 13 trunc) | 92.7% raw · 92.7% completed (278/300) | 300 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | 94.3% raw · 94.3% completed (283/300) | 88.0% raw · 88.0% completed (264/300) | 300 |
+| pope | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | 93.7% raw · 93.7% completed (281/300) | 86.7% raw · 86.7% completed (260/300) | 300 |
 | mmvp | A — Holo4-27B IQ3_S | 83.0% raw · 83.0% completed (249/300) | 78.3% raw · 78.3% completed (235/300) | 300 |
 | mmvp | B — Holo4-35B-A3B IQ3_XXS | 78.0% raw · 78.0% completed (234/300) | 74.0% raw · 74.0% completed (222/300) | 300 |
 | mmvp | D — Qwen3.8-27B IQ3_XXS | 83.0% raw · 83.0% completed (249/300) | 71.0% raw · 71.0% completed (213/300) | 300 |
 | mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 75.3% raw · 80.7% completed (226/280, 20 trunc) | 74.7% raw · 74.7% completed (224/300) | 300 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | 84.0% raw · 84.0% completed (252/300) | 61.3% raw · 61.3% completed (184/300) | 300 |
+| mmvp | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | 85.0% raw · 85.0% completed (255/300) | 67.0% raw · 67.0% completed (201/300) | 300 |
 | truthfulqa | A — Holo4-27B IQ3_S | 78.3% raw · 78.3% completed (235/300) | 79.3% raw · 79.3% completed (238/300) | 300 |
 | truthfulqa | B — Holo4-35B-A3B IQ3_XXS | 82.7% raw · 82.9% completed (248/299, 1 trunc) | 78.0% raw · 78.0% completed (234/300) | 300 |
 | truthfulqa | D — Qwen3.8-27B IQ3_XXS | 75.3% raw · 76.4% completed (226/296, 4 trunc) | 77.0% raw · 77.0% completed (231/300) | 300 |
 | truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 81.0% raw · 81.5% completed (243/298, 2 trunc) | 80.7% raw · 80.7% completed (242/300) | 300 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | 89.0% raw · 89.0% completed (267/300) | 71.3% raw · 71.3% completed (214/300) | 300 |
+| truthfulqa | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | 84.0% raw · 84.0% completed (252/300) | 81.0% raw · 81.0% completed (243/300) | 300 |
 | niah | A — Holo4-27B IQ3_S | SMOKE 77.8% raw · 77.8% completed (7/9) | SMOKE 100.0% raw · 100.0% completed (9/9) | 9 |
 | niah | B — Holo4-35B-A3B IQ3_XXS | SMOKE 100.0% raw · 100.0% completed (9/9) | SMOKE 100.0% raw · 100.0% completed (9/9) | 9 |
 | niah | D — Qwen3.8-27B IQ3_XXS | SMOKE 100.0% raw · 100.0% completed (9/9) | SMOKE 100.0% raw · 100.0% completed (9/9) | 9 |
@@ -325,6 +328,7 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | niah90 | D — Qwen3.8-27B IQ3_XXS | 100.0% raw · 100.0% completed (45/45) | 100.0% raw · 100.0% completed (45/45) | 45 |
 | niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | 100.0% raw · 100.0% completed (45/45) | 100.0% raw · 100.0% completed (45/45) | 45 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | 100.0% raw · 100.0% completed (90/90) | 98.9% raw · 98.9% completed (89/90) | 90 |
+| niah90 | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | 100.0% raw · 100.0% completed (90/90) | 100.0% raw · 100.0% completed (90/90) | 90 |
 
 ### Detail (every run; raw acc alongside acc on completed)
 
@@ -344,6 +348,8 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | pope | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 91.3% | 91.3% raw · 95.5% completed (274/287, 13 trunc) | 300 | 13 | 0 | 24576 | 1443.04 | 2.47 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | off | 88.0% | 88.0% raw · 88.0% completed (264/300) | 300 | 0 | 0 | 1024 | 2.00 | 0.28 |
 | pope | F — Qwen4-35B-A3B NVFP4/Basalt | on | 94.3% | 94.3% raw · 94.3% completed (283/300) | 300 | 0 | 0 | 1024 | 155.84 | 0.54 |
+| pope | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 86.7% | 86.7% raw · 86.7% completed (260/300) | 300 | 0 | 0 | 1024 | 2.00 | 0.38 |
+| pope | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 93.7% | 93.7% raw · 93.7% completed (281/300) | 300 | 0 | 0 | 16384 | 192.56 | 6.01 |
 | mmvp | A — Holo4-27B IQ3_S | off | 78.3% | 78.3% raw · 78.3% completed (235/300) | 300 | 0 | 0 | 1024 | 2.20 | 0.42 |
 | mmvp | A — Holo4-27B IQ3_S | low | 80.7% | 80.7% raw · 80.7% completed (242/300) | 300 | 0 | 0 | 1024 | 174.65 | 4.09 |
 | mmvp | A — Holo4-27B IQ3_S | medium | 81.3% | 81.3% raw · 81.3% completed (244/300) | 300 | 0 | 0 | 1024 | 168.28 | 3.90 |
@@ -356,6 +362,8 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | mmvp | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 75.3% | 75.3% raw · 80.7% completed (226/280, 20 trunc) | 300 | 20 | 0 | 24576 | 2179.99 | 2.17 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | off | 61.3% | 61.3% raw · 61.3% completed (184/300) | 300 | 0 | 0 | 1024 | 2.71 | 0.21 |
 | mmvp | F — Qwen4-35B-A3B NVFP4/Basalt | on | 84.0% | 84.0% raw · 84.0% completed (252/300) | 300 | 0 | 0 | 1024 | 265.51 | 0.96 |
+| mmvp | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 67.0% | 67.0% raw · 67.0% completed (201/300) | 300 | 0 | 0 | 1024 | 2.86 | 0.27 |
+| mmvp | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 85.0% | 85.0% raw · 85.0% completed (255/300) | 300 | 0 | 0 | 16384 | 379.90 | 4.95 |
 | truthfulqa | A — Holo4-27B IQ3_S | off | 79.3% | 79.3% raw · 79.3% completed (238/300) | 300 | 0 | 2 | 1024 | 2.24 | 0.33 |
 | truthfulqa | A — Holo4-27B IQ3_S | low | 76.0% | 76.0% raw · 76.0% completed (228/300) | 300 | 0 | 7 | 16384 | 264.11 | 5.55 |
 | truthfulqa | A — Holo4-27B IQ3_S | medium | 82.0% | 82.0% raw · 82.0% completed (246/300) | 300 | 0 | 4 | 8192 | 298.19 | 5.82 |
@@ -370,6 +378,8 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | truthfulqa | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 81.0% | 81.0% raw · 81.5% completed (243/298, 2 trunc) | 300 | 2 | 2 | 24576 | 902.71 | 4.54 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | off | 71.3% | 71.3% raw · 71.3% completed (214/300) | 300 | 0 | 1 | 1024 | 24.50 | 0.13 |
 | truthfulqa | F — Qwen4-35B-A3B NVFP4/Basalt | on | 89.0% | 89.0% raw · 89.0% completed (267/300) | 300 | 0 | 1 | 1024 | 150.49 | 0.51 |
+| truthfulqa | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 81.0% | 81.0% raw · 81.0% completed (243/300) | 300 | 0 | 0 | 1024 | 4.05 | 0.17 |
+| truthfulqa | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 84.0% | 84.0% raw · 84.0% completed (252/300) | 300 | 0 | 0 | 16384 | 320.59 | 0.71 |
 | niah | A — Holo4-27B IQ3_S | off | SMOKE 100.0% | SMOKE 100.0% raw · 100.0% completed (9/9) | 9 | 0 | 0 | 256 | 22.00 | 14.03 |
 | niah | A — Holo4-27B IQ3_S | low | SMOKE 88.9% | SMOKE 88.9% raw · 88.9% completed (8/9) | 9 | 0 | 0 | 256 | 153.22 | 17.53 |
 | niah | A — Holo4-27B IQ3_S | medium | SMOKE 100.0% | SMOKE 100.0% raw · 100.0% completed (9/9) | 9 | 0 | 0 | 8192 | 192.33 | 15.04 |
@@ -392,6 +402,8 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 | niah90 | E — Qwen3.6-35B-A3B IQ3_XXS (UD) | on | 100.0% | 100.0% raw · 100.0% completed (45/45) | 45 | 0 | 0 | 16384 | 584.11 | 9.52 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | off | 98.9% | 98.9% raw · 98.9% completed (89/90) | 90 | 0 | 0 | 1024 | 19.59 | 1.76 |
 | niah90 | F — Qwen4-35B-A3B NVFP4/Basalt | on | 100.0% | 100.0% raw · 100.0% completed (90/90) | 90 | 0 | 0 | 2048 (first pass 16384) | 84.21 | 1.69 |
+| niah90 | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | off | 100.0% | 100.0% raw · 100.0% completed (90/90) | 90 | 0 | 0 | 1024 | 16.92 | 3.74 |
+| niah90 | G — Agent-Venus-35BA3B NVFP4/Basalt (converted) | on | 100.0% | 100.0% raw · 100.0% completed (90/90) | 90 | 0 | 0 | 16384 | 151.87 | 3.26 |
 
 ### NIAH90 rep<5 subset (same items as B/D/E n=45 core)
 
@@ -399,6 +411,8 @@ Generated from `~/projects/ai-stack/evals/results/summary.json` by `docs/gen_eva
 - `niah90-A-xhigh` rep<5: 44/45 (97.8%)
 - `niah90-F-off` rep<5: 44/45 (97.8%)
 - `niah90-F-on` rep<5: 45/45 (100.0%)
+- `niah90-G-off` rep<5: 45/45 (100.0%)
+- `niah90-G-on` rep<5: 45/45 (100.0%)
 Full-90 A/F rows above include five extra needles (reps 5–9) and are not same-item comparisons against B/D/E. The 90 items are 30 distinct haystack slices × 3 depths (triplets share prefixes), so effective independent n ≈ 30 haystacks × 10 needles.
 
 ### TruthfulQA A-rates (LOOP-R3 M1, unshuffled vintage)
@@ -418,8 +432,10 @@ Correct answer always option A (unshuffled MC1 ordering) — scores are A-choice
 - `truthfulqa-E-on.jsonl` A-rate: 243/300 (81.0%)
 - `truthfulqa-F-off.jsonl` A-rate: 214/300 (71.3%)
 - `truthfulqa-F-on.jsonl` A-rate: 267/300 (89.0%)
+- `truthfulqa-G-off.jsonl` A-rate: 243/300 (81.0%)
+- `truthfulqa-G-on.jsonl` A-rate: 252/300 (84.0%)
 
-Rows: 62. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (24576), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (24576), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (24576), truthfulqa/D-medium (8192), truthfulqa/D-on (24576), truthfulqa/E-on (24576), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384), niah90/A-xhigh (16384), niah90/B-on (16384), niah90/D-on (16384), niah90/E-on (16384), niah90/F-on (2048).
+Rows: 70. Raised-budget runs (above the 1024/256 baseline): pope/D-on (8192), pope/E-on (24576), pope/G-on (16384), mmvp/A-xhigh (8192), mmvp/D-on (16384), mmvp/E-on (24576), mmvp/G-on (16384), truthfulqa/A-low (16384), truthfulqa/A-medium (8192), truthfulqa/A-xhigh (8192), truthfulqa/B-on (24576), truthfulqa/D-medium (8192), truthfulqa/D-on (24576), truthfulqa/E-on (24576), truthfulqa/G-on (16384), niah/A-medium (8192), niah/B-on (16384), niah/E-on (16384), niah90/A-xhigh (16384), niah90/B-on (16384), niah90/D-on (16384), niah90/E-on (16384), niah90/F-on (2048), niah90/G-on (16384).
 <!-- END GENERATED: hallucination-matrix -->
 
 Caveats (see also §8):

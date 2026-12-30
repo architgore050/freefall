@@ -40,16 +40,17 @@ PROFILE_LABEL = {
     "D": "D — Qwen3.8-27B IQ3_XXS",
     "E": "E — Qwen3.6-35B-A3B IQ3_XXS (UD)",
     "F": "F — Qwen4-35B-A3B NVFP4/Basalt",
+    "G": "G — Agent-Venus-35BA3B NVFP4/Basalt (converted)",
 }
 BENCH_ORDER = ["pope", "mmvp", "truthfulqa", "niah"]
-PROFILE_ORDER = ["A", "B", "D", "E", "F"]
+PROFILE_ORDER = ["A", "B", "D", "E", "F", "G"]
 MODE_ORDER = ["off", "low", "medium", "xhigh", "on"]
 BASE_MAX_TOKENS = {"pope": 1024, "mmvp": 1024, "truthfulqa": 1024, "niah": 256}
 
 # Template-default thinking mode per profile (EVAL-RESULTS §4: A's template
 # default is labelled xhigh, the others' is labelled on; both send
 # reasoning_effort=xhigh explicitly).
-TEMPLATE_DEFAULT_MODE = {"A": "xhigh", "B": "on", "D": "on", "E": "on", "F": "on"}
+TEMPLATE_DEFAULT_MODE = {"A": "xhigh", "B": "on", "D": "on", "E": "on", "F": "on", "G": "on"}
 SMOKE_MAX_N = 30  # n < 30 is a smoke check, never a bare percentage
 
 
@@ -135,13 +136,13 @@ def fmt_raw(row):
 
 
 def niah90_rep5_rows(summary=SUMMARY):
-    """LOOP-R2 m2: same-item rep<5 subset for A/F NIAH90 (B/D/E ran reps 0-4
+    """LOOP-R2 m2: same-item rep<5 subset for A/F/G NIAH90 (B/D/E ran reps 0-4
     only, so full-90 A/F %s are not same-item comparisons). Computed from the
     saved result raws (rep parsed from the item id); returns [] if absent."""
     import re as _re
     results = Path(summary).parent
     out = []
-    for fname in ("niah90-A-off", "niah90-A-xhigh", "niah90-F-off", "niah90-F-on"):
+    for fname in ("niah90-A-off", "niah90-A-xhigh", "niah90-F-off", "niah90-F-on", "niah90-G-off", "niah90-G-on"):
         p = results / f"{fname}.jsonl"
         if not p.exists():
             continue
