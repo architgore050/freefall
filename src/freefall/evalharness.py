@@ -285,7 +285,7 @@ def run_task(
     settle_quiet_s: float | None = 1.6,
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
-    numbers_first_prompt: bool = True,
+    numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,
@@ -423,7 +423,7 @@ def run_all(
     settle_quiet_s: float | None = 1.6,
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
-    numbers_first_prompt: bool = True,
+    numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,

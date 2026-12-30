@@ -190,7 +190,9 @@ def test_combo_defaults_on_and_recorded_per_row():
     assert off["cycle_memory"] is False and off["numbers_first_prompt"] is False
     assert off["settle_until_stable_s"] is None
     assert off_chat.seen[0][0]["content"] == SYSTEM
-    assert off["prompt_sha256"] != row["prompt_sha256"]
+    # numbers-first is off in both now (overfit-audit), so prompts match;
+    # the regimes differ only in cycle-memory/settle row fields above.
+    assert off["prompt_sha256"] == row["prompt_sha256"]
 
 
 def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
