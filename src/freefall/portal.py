@@ -25,6 +25,14 @@ class PortalError(RuntimeError):
     """The portal refused or did not answer; the message says what."""
 
 
+def result_string(results: dict, name: str) -> str | None:
+    """A string result value (Variant-unwrapped), or None when absent/empty."""
+    value = results.get(name) if results else None
+    if isinstance(value, Variant):
+        value = value.value
+    return str(value) if value else None
+
+
 async def introspect(bus: MessageBus, name: str, path: str) -> Node:
     """Introspect over raw D-Bus and repair names dbus-next rejects.
 

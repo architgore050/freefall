@@ -15,7 +15,8 @@ import time
 
 from dbus_next import Variant
 
-from .portal import OBJECT, PORTAL, PortalConnection, PortalError
+from .portal import OBJECT, PORTAL, PortalConnection, PortalError, result_string
+from .restore_token import KEY_REMOTE_DESKTOP, RestoreTokenStore
 
 REMOTE_DESKTOP = "org.freedesktop.portal.RemoteDesktop"
 SCREENCAST = "org.freedesktop.portal.ScreenCast"
@@ -23,6 +24,16 @@ SESSION = "org.freedesktop.portal.Session"
 
 SOURCE_MONITOR = 1
 CURSOR_HIDDEN = 1
+
+# persist_mode=2 ("persist until explicitly revoked") asks the portal to
+# return a single-use restore_token at Start; presenting the stored token
+# next session lets GNOME restore the grant (skipping picker/consent only
+# if its backend honours it - an invalid token is ignored and the user is
+# prompted normally). See restore_token.py; NEVER log token values.
+PERSIST_MODE = 2
+# Start waits on the human at the GNOME dialog: allow up to 600 s for it
+# (PortalConnection.request defaults to 300 s).
+CONSENT_TIMEOUT_S = 600.0
 
 DEVICE_KEYBOARD = 1
 DEVICE_POINTER = 2
@@ -134,6 +145,15 @@ def _first_stream(results: dict) -> tuple[int, tuple[int, int], tuple[int, int]]
     return int(node), pair("position"), pair("size")
 
 
+def _stream_source_type(results: dict) -> int | None:
+    """source_type of the first stream (1=monitor), or None if unreported."""
+    streams = _unvariant(results.get("streams")) if results else None
+    if not streams:
+        return None
+    value = _unvariant(streams[0][1].get("source_type"))
+    return int(value) if value is not None else None
+
+
 class Desktop:
     """One RemoteDesktop portal session with pointer and keyboard.
 
@@ -142,7 +162,8 @@ class Desktop:
     stream id and geometry are all the pointer needs).
     """
 
-    def __init__(self, on_timing=None):
+    def __init__(self, on_timing=None, token_store=None):
+        self._tokens = token_store if token_store is not None else RestoreTokenStore()
         self._loop = asyncio.new_event_loop()
         self._conn: PortalConnection | None = None
         self._rd = None
@@ -289,60 +310,89 @@ class Desktop:
         self._conn = await PortalConnection.connect()
         proxy = await self._conn.proxy(PORTAL, OBJECT)
         self._rd = proxy.get_interface(REMOTE_DESKTOP)
+        screencast = proxy.get_interface(SCREENCAST)
 
-        results = await self._timed(
-            "request:create_session",
-            self._conn.request(
-                self._rd,
-                "create_session",
-                options={"session_handle_token": Variant("s", self._conn.next_token())},
-            ),
-        )
-        self._session = _handle(results, "session_handle")
-        await self._timed(
-            "request:select_devices",
-            self._conn.request(
-                self._rd,
-                "select_devices",
-                self._session,
-                options={"types": Variant("u", DEVICE_KEYBOARD | DEVICE_POINTER)},
-            ),
-        )
-        await self._timed(
-            "request:select_sources",
-            self._conn.request(
-                proxy.get_interface(SCREENCAST),
-                "select_sources",
-                self._session,
-                options={
-                    "types": Variant("u", SOURCE_MONITOR),
-                    "multiple": Variant("b", False),
-                    "cursor_mode": Variant("u", CURSOR_HIDDEN),
-                },
-            ),
-        )
-        # No restore-token persistence yet (audit F7 deferred in FIX-LANE):
-        # a persisted ScreenCast restore token could skip the picker, but not
-        # this RemoteDesktop consent, and its semantics (token returned in
-        # Start results; an invalid/non-monitor token must be discarded and
-        # retried once, AGENTS §6) can only be validated in a live dialog
-        # cycle with the user present to approve. Do not fake it unattended.
-        print(CONSENT_LINE, flush=True)
-        print(PICKER_LINE, flush=True)
-        results = await self._timed(
-            "request:start", self._conn.request(self._rd, "start", self._session, ""),
-            note="includes GNOME consent/picker wait",
-        )
-        self._stream, self._origin, self.size = _first_stream(results)
-        print(f"stream: node={self._stream} position={self._origin[0]}x{self._origin[1]} size={self.size[0]}x{self.size[1]}", flush=True)
+        # Restore-token flow (F7/HI-12): persistence for this combined
+        # RemoteDesktop+ScreenCast session is owned by RemoteDesktop alone
+        # (upstream "Session persistence"), so SelectDevices carries
+        # persist_mode + the stored token and SelectSources carries none.
+        # An invalid token is ignored by the portal and the user is
+        # prompted normally - consent is never bypassed. A token that
+        # restores a non-monitor stream is discarded and retried once
+        # without it (AGENTS §6). Each successful Start returns a fresh
+        # single-use token; the stored one is replaced (rotation), and a
+        # presented token with no replacement returned is consumed/cleared.
+        token = self._tokens.load(KEY_REMOTE_DESKTOP)
+        for _attempt in range(2):
+            results = await self._timed(
+                "request:create_session",
+                self._conn.request(
+                    self._rd,
+                    "create_session",
+                    options={"session_handle_token": Variant("s", self._conn.next_token())},
+                ),
+            )
+            self._session = _handle(results, "session_handle")
+            select_options = {
+                "types": Variant("u", DEVICE_KEYBOARD | DEVICE_POINTER),
+                "persist_mode": Variant("u", PERSIST_MODE),
+            }
+            if token:
+                select_options["restore_token"] = Variant("s", token)
+            await self._timed(
+                "request:select_devices",
+                self._conn.request(
+                    self._rd, "select_devices", self._session, options=select_options
+                ),
+            )
+            await self._timed(
+                "request:select_sources",
+                self._conn.request(
+                    screencast,
+                    "select_sources",
+                    self._session,
+                    options={
+                        "types": Variant("u", SOURCE_MONITOR),
+                        "multiple": Variant("b", False),
+                        "cursor_mode": Variant("u", CURSOR_HIDDEN),
+                    },
+                ),
+            )
+            print(CONSENT_LINE, flush=True)
+            print(PICKER_LINE, flush=True)
+            results = await self._timed(
+                "request:start",
+                self._conn.request(self._rd, "start", self._session, "", timeout_s=CONSENT_TIMEOUT_S),
+                note="includes GNOME consent/picker wait",
+            )
+            if token and _stream_source_type(results) not in (None, SOURCE_MONITOR):
+                self._tokens.clear(KEY_REMOTE_DESKTOP)
+                token = None
+                await self._close_session()
+                continue
+            self._stream, self._origin, self.size = _first_stream(results)
+            new_token = result_string(results, "restore_token")
+            if new_token:
+                self._tokens.save(KEY_REMOTE_DESKTOP, new_token)
+            elif token:
+                self._tokens.clear(KEY_REMOTE_DESKTOP)
+            print(f"stream: node={self._stream} position={self._origin[0]}x{self._origin[1]} size={self.size[0]}x{self.size[1]}", flush=True)
+            # Presence only - token values are never printed or logged.
+            print(f"restore_token: {'stored (rotated)' if new_token else ('none returned; stored cleared' if token else 'none returned')}", flush=True)
+            return
+        raise PortalError("restored session pinned a non-monitor source twice; giving up")
+
+    async def _close_session(self) -> None:
+        if self._conn is not None and self._session is not None:
+            proxy = await self._conn.proxy(PORTAL, self._session)
+            await proxy.get_interface(SESSION).call_close()
+            self._session = None
 
     async def _close(self) -> None:
         if self._conn is None:
             return
         try:
-            if self._session is not None:
-                proxy = await self._conn.proxy(PORTAL, self._session)
-                await proxy.get_interface(SESSION).call_close()
+            await self._close_session()
         finally:
             self._conn.disconnect()
             self._conn = None

@@ -26,7 +26,8 @@ from .framediff import (  # noqa: F401 - re-exported for the capture path
     frame_change_fraction,
     frame_fingerprint,
 )
-from .portal import OBJECT, PORTAL, PortalConnection
+from .portal import OBJECT, PORTAL, PortalConnection, result_string
+from .restore_token import KEY_SCREENSHOT, RestoreTokenStore
 
 SCREENSHOT = "org.freedesktop.portal.Screenshot"
 
@@ -56,15 +57,29 @@ class CaptureError(RuntimeError):
     """The screenshot was not taken."""
 
 
-async def _screenshot(conn: PortalConnection, path: Path) -> Path:
+async def _screenshot(conn: PortalConnection, path: Path, token_store=None) -> Path:
     t0 = time.monotonic_ns()
     record: dict = {"portal_ms": None, "move_ms": None}
+    store = token_store if token_store is not None else RestoreTokenStore()
     try:
         proxy = await conn.proxy(PORTAL, OBJECT)
         iface = proxy.get_interface(SCREENSHOT)
+        options = {"interactive": Variant("b", False)}
+        # Restore token (F7/HI-12), best-effort per the portal API: the
+        # Screenshot portal (v2) defines no restore_token/persist_mode -
+        # persistence lives on ScreenCast/RemoteDesktop sessions - so on
+        # current GNOME this is a no-op (unknown options are ignored) and
+        # no token ever comes back. If a backend honours/returns one,
+        # present the stored value and rotate to the returned one; when
+        # none is returned the stored value is left exactly as-is. The
+        # "screenshot" key is separate from "remotedesktop" so a capture
+        # can never present (and burn) the single-use RemoteDesktop token.
+        token = store.load(KEY_SCREENSHOT)
+        if token:
+            options["restore_token"] = Variant("s", token)
         t_portal = time.monotonic_ns()
         results = await conn.request(
-            iface, "screenshot", "", options={"interactive": Variant("b", False)}, timeout_s=SCREENSHOT_TIMEOUT_S
+            iface, "screenshot", "", options=options, timeout_s=SCREENSHOT_TIMEOUT_S
         )
         record["portal_ms"] = _elapsed_ms(t_portal)
         uri = results.get("uri")
@@ -75,6 +90,10 @@ async def _screenshot(conn: PortalConnection, path: Path) -> Path:
         path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(saved), path)
         record["move_ms"] = _elapsed_ms(t_move)
+        new_token = result_string(results, "restore_token")
+        record["restore_token"] = bool(new_token)  # presence only, never the value
+        if new_token:
+            store.save(KEY_SCREENSHOT, new_token)
         return path
     except Exception as exc:
         record["error"] = f"{type(exc).__name__}: {exc}"
@@ -84,7 +103,7 @@ async def _screenshot(conn: PortalConnection, path: Path) -> Path:
         capture_records.append(record)
 
 
-def capture(path: Path, on_timing=None) -> Path:
+def capture(path: Path, on_timing=None, token_store=None) -> Path:
     """Take one full-screen PNG of the current workspace; return its path."""
     global last_capture_ms
     path = Path(path)
@@ -93,6 +112,8 @@ def capture(path: Path, on_timing=None) -> Path:
     async def go() -> Path:
         conn = await PortalConnection.connect()
         try:
+            if token_store is not None:
+                return await _screenshot(conn, path, token_store=token_store)
             return await _screenshot(conn, path)
         finally:
             conn.disconnect()

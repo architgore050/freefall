@@ -31,7 +31,11 @@ def test_screenshot_is_non_interactive_and_the_file_is_moved(tmp_path: Path):
             calls.append((method, args, options, timeout_s))
             return {"uri": Variant("s", saved.as_uri())}
 
-    result = asyncio.run(observe._screenshot(FakeConn(), target))
+    from freefall.restore_token import RestoreTokenStore
+
+    result = asyncio.run(
+        observe._screenshot(FakeConn(), target, token_store=RestoreTokenStore(tmp_path / "state" / "tok.json"))
+    )
     assert result == target
     assert len(calls) == 1
     method, args, options, timeout_s = calls[0]
