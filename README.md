@@ -96,7 +96,10 @@ Headline = **thinking ON at the served template default**, strict parse
 | E | 16.7% (51/306) | 92.5% | 250 | 1.71 s |
 
 **F does not beat everyone at thinking-on ScreenSpot** (trails D/A by ~19 pts
-strict; worst lenient targeting of the five). Thinking-off A (secondary):
+strict; worst lenient targeting of the five). Looper verdict (2026-12-31):
+**L1 / thinking-off stays best** — loops 1/2/3 × thinking efforts measured
+(off flat ~88.6%, xhigh only +7.5pp from looping at ~9× latency); serve
+nothing with `--loop-passes > 1`. Detail: `docs/EVAL-RESULTS.md` §2. Thinking-off A (secondary):
 85.3% strict (261/306), 96.7% lenient, 37 parse errors, p50 1.97 s — the old
 "96.4%, 0 parse errors" headline was thinking-off scored by the lenient regex
 parser and is superseded. Detail: `docs/EVAL-RESULTS.md` §2.

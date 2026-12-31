@@ -140,6 +140,27 @@ harness prompts now carry the equivalent concise format example
 (`src/freefall/prompt.py`: SYSTEM/SYSTEM_LIVE worked block, SYSTEM_TOOLS(_LIVE)
 prose example; prompt_sha changed accordingly, tests compute it dynamically).
 
+**Looper conclusion (2026-12-31, LOOP-MATRIX): L1 / thinking-off stays our
+best option; serve nothing with `--loop-passes > 1`.** Full loops×thinking
+matrix (ScreenSpot strict + fewshot, F pack, ported PR #1845/#2534 in
+basalt-fork; `engines/results/looper-matrix/`, report
+`docs/report-inputs/looper-matrix.md`):
+
+| Loops ↓ / Thinking → | off | low | medium→high | xhigh |
+|---|---|---|---|---|
+| L1 | **88.6%** | 71.6% | 72.9% | 73.9% |
+| L2 | 88.9% | 71.6% | 72.2% | 81.4% |
+| L3 | 88.2% | 70.9% | 74.5% | 81.0% |
+
+(E = pre-existing cells, not recounted.) Loops only move xhigh
+(+7.5 pp L1→L2, flat L2→L3) while costing ~1.75× decode (291→172 tok/s
+low across L1→L3; xhigh latency ~9× off) and still land 7.2 pp below
+thinking-off. Repeat tendency T3 (VM, reduced scope 15 cases×2):
+96.3% v2 vs stock F 100% same-scope — unmoved. Applying T3 to converted
+Agent-Venus was coherent but −4 pp ScreenSpot at 1.75× cost (do not
+adopt). Fixed/adaptive looping shelved in basalt-fork; re-open only with
+new evidence.
+
 ## 3. Latency — 30-step agent protocol (profile A, 32K ctx)
 
 Protocol (FIX-RUNNER corrected): **headline = thinking ON at the
