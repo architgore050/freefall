@@ -22,6 +22,7 @@ Commands:
   wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
+  python CODE    run single-line CODE (semicolons ok) with computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), computer.press(chord), computer.type(text), computer.wait(seconds), computer.open(name), computer.screen_size() on the 0-1000 grid; keep scripts short; use only for custom sequences the built-ins can't express
 
 Worked reply example (format example only — never copy these values):
 click 500 300
@@ -94,6 +95,16 @@ def build_system(*, variant: str = "full", live: bool = False) -> str:
 
 def task_message(task: str) -> str:
     return f"Task: {task}"
+
+
+# BATCHPY ablation (--batch-capture): appended only when batching is on.
+# Multi-call turns settle+capture ONCE after the last ok action instead of
+# per action; the model is told so it only batches feedback-free steps.
+BATCH_RULES = """\
+Batching rules:
+- Independent steps can be sent together in one turn (multiple tool calls /
+  multiple lines); you will see one frame after the batch — batch only steps
+  whose later ones don't depend on seeing intermediate screens."""
 
 
 # REPEAT-EXP-2 Round-3 ablation (--numbers-first-prompt): prefer screens that

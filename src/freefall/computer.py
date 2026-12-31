@@ -141,6 +141,14 @@ class OSWorldExecutor:
         if cmd.error:
             return f"{cmd.line!r} -> ERROR: {cmd.error} (not executed){suffix_for(cmd)}"
         try:
+            if cmd.verb == "move":
+                x, y = self._pixel(cmd.args["x"], cmd.args["y"])
+                self.controller.execute_action({"action_type": "MOVE_TO", "x": x, "y": y})
+                return f"moved {x} {y} (grid {cmd.args['x']} {cmd.args['y']}){suffix_for(cmd, posted=True)}"
+            if cmd.verb == "python":
+                from .pyexec import ComputerAPI, execute_python
+                api = ComputerAPI(self.run, self._size)
+                return execute_python(cmd.args["code"], api)
             if cmd.verb == "click":
                 x, y = self._pixel(cmd.args["x"], cmd.args["y"])
                 self.controller.execute_action({"action_type": "CLICK", "x": x, "y": y})

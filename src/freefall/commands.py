@@ -32,7 +32,7 @@ import math
 import re
 from dataclasses import dataclass, field
 
-VERBS = ("click", "scroll", "type", "press", "open", "wait", "say", "done")
+VERBS = ("click", "scroll", "type", "press", "open", "wait", "say", "done", "python")
 
 # HI-01 bounds (assumed MD-1, Audit B sensible default; logged in SETUP_LOG):
 # bare ``wait`` defaults to 5 s, one call may wait at most 30 s. Over-long
@@ -229,6 +229,10 @@ def _parse_line(line: str, allowed: tuple[str, ...] | None = None) -> Command | 
     arg = _rest(line, verb)
     if not arg:
         return Command(verb=verb, line=line, error=f"{verb} needs an argument", error_kind="bad-args")
+    if verb == "python":
+        # Text grammar: rest of line is single-line code (semicolons ok).
+        # Multiline code is tools-mode only (code string may contain \n).
+        return Command(verb=verb, line=line, args={"code": arg})
     warning = "looks-like-keyname" if verb == "type" and looks_like_keyname(arg) else None
     return Command(verb=verb, line=line, args={"text": arg}, warning=warning)
 
@@ -349,6 +353,8 @@ TOOL_SCHEMAS: list[dict] = [
         {"text": {"type": "string"}}, ["text"]),
     _fn("done", "Finish the task; summary says what actually happened.",
         {"summary": {"type": "string"}}, ["summary"]),
+    _fn("python", "Run short Python code with a computer API: computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), computer.press(chord), computer.type(text), computer.wait(seconds), computer.open(name), computer.screen_size() (coords on 0-1000 grid). Use for custom sequences built-ins can't express; keep scripts short.",
+        {"code": {"type": "string"}}, ["code"]),
 ]
 
 
@@ -400,6 +406,11 @@ def command_from_tool_call(name: str, arguments, allowed: tuple[str, ...] | None
         if not str(key).strip():
             return Command(verb=verb, line=line, error="press needs a key", error_kind="bad-args")
         return Command(verb=verb, line=f"press {key}", args={"text": str(key)})
+    if verb == "python":
+        code = args.get("code")
+        if not isinstance(code, str) or not code.strip():
+            return Command(verb=verb, line=line, error="python needs a code string", error_kind="bad-args")
+        return Command(verb=verb, line=f"python {code}", args={"code": code})
     text_key = {"type": "text", "open": "name", "say": "text", "done": "summary"}[verb]
     text = args.get(text_key) or args.get("text") or ""
     if not str(text).strip():

@@ -231,14 +231,26 @@ PY
 ```
 
 Output pack path: `~/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt`
-(expected ~31.7 GiB / 34 GB decimal, like the raw Qwen4 pack; not yet produced).
 
-**Download status at last check (2026-12-28):** 3.84 GB / 113.68 GB = **3.38%**,
-~0.86 MB/s average → **~35 h remaining** (30–38 h at 0.8–1.0 MB/s). Conversion
-cannot start until the BF16 tree is complete (headers of all 141 shards are
-needed for planning). **GPU HOLD (user, 2026-12-28):** download + CPU-only
-conversion continue as planned; **no GPU serving/smoke/evals** — deliver
-pack-ready + verify commands, then stop. Eval suite runs later only on the
+**DONE (2026-12-30): pack produced and verified.** Download completed
+(first pass 165/166 after SSL-reset exhaustion on shard 45; resumable restart
+finished shard 45, `DONE fail=0`; independent check 166/166 size-OK,
+113,676,521,681 B, shard-45 SHA-256 == LFS oid). Conversion ran CPU-only in
+1h34m (exit 0): **pack = 45,373,403,612 B**, 17 sections, all
+`ModelFile.verify()` hashes pass (re-verified standalone after assembly);
+meta: name `Agent-Venus-35BA3B`, arch `qwen4exp`, 902 tensors, experts
+`weight (BF16)` → NVFP4 least-squares repack. Max RSS **1.36 GiB**
+(`/usr/bin/time -v`, main process). All 141 BF16 shards deleted after their
+frag SHA-256 verified (source dir now 29 MB of small files); staging frags
+retained at `~/models/skydive/agent-venus-35ba3b-basalt.staging` (42 GB,
+deletable to reclaim). Disk after: 114 GB free.
+Size note: 45.37 GB vs the official raw-Qwen4 pack's 34.38 GB is expected —
+this pack uses upstream defaults (Q8_0 PLE table = 21.76 GB of it, plus
+dense+gguf duplicate copies); an iq4_nl PLE / one-copy variant would be
+smaller but needs the BF16 source (now deleted) or a re-pack pass.
+
+**GPU HOLD (user, 2026-12-28):** no GPU serving/smoke/evals were run —
+lane stops at pack-ready per assignment. Eval suite runs later only on the
 user's explicit GPU go-ahead (TODO.md).
 
 ## Sources

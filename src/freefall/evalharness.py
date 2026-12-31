@@ -28,7 +28,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import NUMBER_FIRST_RULES, build_system, grid_rules
+from .prompt import BATCH_RULES, NUMBER_FIRST_RULES, build_system, grid_rules
 from .provider import THINKING_MODES
 
 # Dev-side ablation prompt ONLY (not a product variant): the tool ships ONE
@@ -165,6 +165,7 @@ class Ablation:
     # capture callable) - that confound is exactly what decoupling kills.
     initial_frame: bool = False
     per_action_frames: bool = False
+    batch_capture: bool = False
 
     @property
     def needs_capture(self) -> bool:
@@ -286,6 +287,7 @@ def run_task(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
+    batch_capture: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,
@@ -314,9 +316,12 @@ def run_task(
         system = build_system()
     if tool_state is not None:
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
+    batch_capture = bool(batch_capture or ablation.batch_capture)
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
     # handed; the row sha must describe the prompt actually sent.
     effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
+    if batch_capture:  # brain.run appends BATCH_RULES last (after numbers-first)
+        effective_system = f"{effective_system}\n{BATCH_RULES}\n"
     if grid_step is not None:
         effective_system = f"{effective_system}\n{grid_rules(grid_step)}\n"
     seen: list[list[dict]] = []
@@ -338,6 +343,7 @@ def run_task(
             "per_action_frames": ablation.per_action_frames,
             "thinking": thinking,
             "tools": tool_state is not None,
+            "batch_capture": batch_capture,
             "cycle_memory": cycle_memory,
             "settle_until_stable_s": settle_until_stable_s,
             "settle_quiet_s": settle_quiet_s,
@@ -370,6 +376,7 @@ def run_task(
                 settle_min_gradient=settle_min_gradient,
                 settle_poll_s=settle_poll_s,
                 numbers_first_prompt=numbers_first_prompt,
+                batch_capture=batch_capture,
                 stuck_rescue=stuck_rescue,
                 grid_step=grid_step,
             )
@@ -424,6 +431,7 @@ def run_all(
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
+    batch_capture: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,
@@ -452,6 +460,7 @@ def run_all(
                     settle_min_gradient=settle_min_gradient,
                     settle_poll_s=settle_poll_s,
                     numbers_first_prompt=numbers_first_prompt,
+                    batch_capture=batch_capture,
                     stuck_rescue=stuck_rescue,
                     grid_step=grid_step,
                     latency_path=latency_path,
