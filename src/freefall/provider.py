@@ -15,6 +15,7 @@ Pass a ``model_log`` (see :mod:`freefall.model_log`) to record every call.
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import time
 import urllib.error
@@ -138,6 +139,106 @@ def image_part(png: Path, *, scale: float = 1.0, grid_step: int | None = None) -
     return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
 
 
+# --- context headroom (compaction-fix, run 20261226T161420) -----------------
+# A request is rejected when prompt_tokens + max_tokens > n_ctx, so the
+# brain compacts on headroom (last_prompt + planned_max_tokens + margin)
+# AND the provider fit-caps the sent max_tokens as a per-request safety
+# net: a single call can never 400 on headroom alone. The prompt estimate
+# here is deliberately rough (chars/4 + 2400/image - measured ~2150/image
+# on Basalt Agent-Venus frames, so slightly conservative): good enough
+# for capping, never for the compaction trigger (that uses actual usage).
+FIT_MIN_MAX_TOKENS = 256
+FIT_MARGIN_TOKENS = 1024
+PROMPT_IMAGE_TOKEN_ESTIMATE = 2400
+_IMAGE_PART_TYPES = ("image_url", "image_path", "image")
+
+
+def estimate_prompt_tokens(messages: list[dict]) -> int:
+    """Rough prompt-size estimate for fit-capping only: text chars/4 plus
+    ``PROMPT_IMAGE_TOKEN_ESTIMATE`` per image part."""
+    total = 0
+    for m in messages or []:
+        content = m.get("content", "")
+        if isinstance(content, str):
+            total += len(content) // 4
+        elif isinstance(content, list):
+            for part in content:
+                if not isinstance(part, dict):
+                    continue
+                if part.get("type") in _IMAGE_PART_TYPES:
+                    total += PROMPT_IMAGE_TOKEN_ESTIMATE
+                elif part.get("type") == "text":
+                    total += len(part.get("text", "")) // 4
+    return total
+
+
+def cap_max_tokens_to_fit(
+    max_tokens: int,
+    messages: list[dict],
+    context_tokens: int | None,
+    *,
+    margin_tokens: int = FIT_MARGIN_TOKENS,
+) -> tuple[int, dict]:
+    """Cap ``max_tokens`` so est_prompt + sent + margin <= context.
+
+    Returns ``(sent_max_tokens, info)`` where info records the request,
+    the estimate, the cap and whether it bound. Unknown context
+    (``None``/``0``) disables capping: ``sent == requested``.
+    """
+    est = estimate_prompt_tokens(messages)
+    info = {
+        "requested_max_tokens": max_tokens,
+        "sent_max_tokens": max_tokens,
+        "est_prompt_tokens": est,
+        "context_tokens": context_tokens or None,
+        "fit_margin_tokens": margin_tokens,
+        "fit_capped": False,
+    }
+    if not context_tokens:
+        return max_tokens, info
+    allowed = max(FIT_MIN_MAX_TOKENS, context_tokens - est - margin_tokens)
+    sent = min(max_tokens, allowed)
+    info["sent_max_tokens"] = sent
+    info["fit_capped"] = sent < max_tokens
+    return sent, info
+
+
+def fetch_n_ctx(base_url: str, timeout_s: float = 3.0) -> int | None:
+    """Server context size from ``/props`` (llama.cpp/Basalt), or None.
+
+    ``base_url`` is the OpenAI base (``.../v1``); ``/props`` lives at the
+    server root, with ``<base>/props`` as fallback. Any failure (server
+    down, odd shape) returns None so callers fall back to their flag -
+    context discovery must never break a session.
+    """
+    root = (base_url or "").rstrip("/")
+    if root.endswith("/v1"):
+        root = root[: -len("/v1")]
+    candidates = []
+    for url in (f"{root}/props", f"{root}/v1/props"):
+        if url not in candidates:
+            candidates.append(url)
+    for url in candidates:
+        try:
+            with urllib.request.urlopen(url, timeout=timeout_s) as resp:
+                data = json.load(resp)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        settings = data.get("default_generation_settings")
+        values = [
+            settings.get("n_ctx") if isinstance(settings, dict) else None,
+            data.get("n_ctx"),
+            data.get("max_context"),
+            data.get("context_tokens"),
+        ]
+        for value in values:
+            if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+                return int(value)
+    return None
+
+
 def _post(url: str, body: bytes, timeout_s: float) -> dict:
     """The HTTP layer: one POST, the decoded JSON reply."""
     req = urllib.request.Request(
@@ -199,6 +300,28 @@ def _numeric(value) -> float | None:
     return float(value)
 
 
+def _write_model_log(model_log, turn: int, payload: dict, response: dict, note: str | None = None) -> None:
+    """``model_log.write`` with an optional per-call note (fit-cap).
+
+    Logs that predate the note kwarg (test fakes) get the plain 3-arg
+    call; the capped ``max_tokens`` is in the payload either way.
+    """
+    if model_log is None:
+        return
+    if note:
+        try:
+            params = inspect.signature(model_log.write).parameters
+            accepts = "note" in params or any(
+                p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts = False
+        if accepts:
+            model_log.write(turn, payload, response, note=note)
+            return
+    model_log.write(turn, payload, response)
+
+
 def _timings_record(
     raw: dict,
     *,
@@ -208,6 +331,7 @@ def _timings_record(
     harness_http_ms: float,
     retry_wait_ms: float,
     attempts: int,
+    fit_cap: dict | None = None,
 ) -> dict:
     """The per-call latency inputs (latency-logging design §§1-5, provider segment).
 
@@ -247,6 +371,13 @@ def _timings_record(
         "draft_n_accepted": timings.get("draft_n_accepted") if timings else None,
         "prompt_tokens": usage.get("prompt_tokens") if usage else None,
         "completion_tokens": usage.get("completion_tokens") if usage else None,
+        # Fit-cap accounting (compaction-fix): requested vs sent max_tokens.
+        "requested_max_tokens": (fit_cap or {}).get("requested_max_tokens"),
+        "sent_max_tokens": (fit_cap or {}).get("sent_max_tokens"),
+        "est_prompt_tokens": (fit_cap or {}).get("est_prompt_tokens"),
+        "context_tokens": (fit_cap or {}).get("context_tokens"),
+        "fit_margin_tokens": (fit_cap or {}).get("fit_margin_tokens"),
+        "fit_capped": bool((fit_cap or {}).get("fit_capped")),
     }
 
 
@@ -281,6 +412,8 @@ def chat(
     on_timings=None,
     top_p: float | None = None,
     top_k: int | None = None,
+    context_tokens: int | None = None,
+    fit_margin_tokens: int = FIT_MARGIN_TOKENS,
 ) -> str | dict:
     """Send the conversation and return the assistant text.
 
@@ -310,14 +443,32 @@ def chat(
     ``server_residual_ms``. The model-io log payload is unchanged (the
     sidecar, not ``requests.jsonl``, carries timings in v1). In tools mode
     the returned dict also carries ``timings``.
+
+    ``context_tokens`` (the server n_ctx, when known) fit-caps the sent
+    ``max_tokens`` to ``max(256, ctx - est_prompt - fit_margin)`` so one
+    request can never 400 on headroom alone; when the cap binds it is
+    recorded in the model-io note, this call's timings record and (via
+    ``on_timings``) the brain trace - never silently. ``None``/``0``
+    disables capping (unknown context).
     """
     if retries < 0:
         raise ValueError(f"retries must be >= 0, got {retries}")
     entry_ns = time.monotonic_ns()
+    sent_max_tokens, fit_info = cap_max_tokens_to_fit(
+        max_tokens, messages, context_tokens, margin_tokens=fit_margin_tokens
+    )
+    fit_note = None
+    if fit_info["fit_capped"]:
+        fit_note = (
+            f"fit_cap: max_tokens {fit_info['requested_max_tokens']}->{sent_max_tokens} "
+            f"(est_prompt_tokens {fit_info['est_prompt_tokens']}, "
+            f"context_tokens {fit_info['context_tokens']}, "
+            f"margin {fit_info['fit_margin_tokens']})"
+        )
     payload = {
         "model": model,
         "messages": messages,
-        "max_tokens": max_tokens,
+        "max_tokens": sent_max_tokens,
         "temperature": temperature,
         "stream": False,
         # request-level only: the served template reads enable_thinking
@@ -351,16 +502,14 @@ def chat(
             break
         except ProviderError as exc:
             http_ns += time.monotonic_ns() - send_ns
-            if model_log is not None:
-                model_log.write(turn, payload, {"error": str(exc)})
+            _write_model_log(model_log, turn, payload, {"error": str(exc)}, note=fit_note)
             if exc.retryable and attempt < retries:
                 wait_start_ns = time.monotonic_ns()
                 time.sleep(retry_delay_s)
                 retry_wait_ns += time.monotonic_ns() - wait_start_ns
                 continue
             raise
-    if model_log is not None:
-        model_log.write(turn, payload, _response(raw))
+    _write_model_log(model_log, turn, payload, _response(raw), note=fit_note)
     timings = raw.get("timings") if isinstance(raw.get("timings"), dict) else None
     if on_timings is not None:
         on_timings(
@@ -372,6 +521,7 @@ def chat(
                 harness_http_ms=_ms(http_ns),
                 retry_wait_ms=_ms(retry_wait_ns),
                 attempts=attempts,
+                fit_cap=fit_info,
             )
         )
     if on_usage is not None:
@@ -386,5 +536,6 @@ def chat(
             "tool_calls": message.get("tool_calls") or [],
             "usage": raw.get("usage"),
             "timings": timings,
+            "fit_cap": fit_info,
         }
     return message.get("content") or ""

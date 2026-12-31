@@ -709,6 +709,83 @@ def test_context_stop_when_even_minimal_history_cannot_fit(tmp_path: Path):
     assert '"reason": "context"' in (tmp_path / "t.jsonl").read_text()
 
 
+def test_headroom_trigger_compacts_before_send_on_planned_max_tokens(tmp_path: Path):
+    # The 161420 shape: last_prompt 30,357 (< 40,000 threshold, prompt+margin
+    # < ctx) + planned 32,768 already exceeds the 57,344 window - only the
+    # headroom trigger can fire, and it must fire BEFORE that send.
+    import copy
+
+    # Framed turns first (real prompt growth, no early headroom fire),
+    # then the server reports 30,357: 30357 + 32768 + margin >= 57344
+    # while 30357 alone is under the 40,000 threshold and prompt+margin
+    # alone fits - headroom is the ONLY trigger that can fire.
+    prompts = [3_000, 6_000, 9_000, 12_000, 15_000, 18_000, 30_357, 9_000]
+    keys = ["return", "tab", "space", "a", "b", "c", "d"]
+    replies = [f"press {k}" for k in keys] + ['done "finished"']
+    frames = [write_png(tmp_path / f"f{i}.png", color=(i * 37 % 256, 60, 60)) for i in range(12)]
+    frames_iter = iter(frames)
+    seen: list[list[dict]] = []
+    calls = {"n": 0}
+
+    def chat(messages, on_usage=None):
+        seen.append(copy.deepcopy(messages))
+        n = min(calls["n"], len(prompts) - 1)
+        calls["n"] += 1
+        if on_usage is not None:
+            on_usage({"prompt_tokens": prompts[n], "completion_tokens": 10})
+        return replies[min(n, len(replies) - 1)]
+
+    segments = []
+
+    def summarize(segment):
+        segments.append(copy.deepcopy(segment))
+        return "SUMMARY FACT: return opened the menu."
+
+    _, execute = recorder()
+    result = brain.run(
+        "long framed task", chat, execute, max_turns=15,
+        trace_path=tmp_path / "t.jsonl", capture=lambda: next(frames_iter),
+        compact_threshold_tokens=40_000, compact_keep_turns=1,
+        context_tokens=57_344, planned_max_tokens=32_768,
+        summarize=summarize,
+    )
+    assert result.summary == "finished"
+    assert segments, "headroom compaction never summarized before the overflowing send"
+    # The send after 30,357 was already compacted: summary marker in,
+    # turn-1 reply out, kept tail (turn 7) verbatim.
+    after = _text_of(seen[7])
+    assert "[context compacted: summary of" in after and "SUMMARY FACT" in after
+    assistant_texts = [m["content"] for m in seen[7] if m.get("role") == "assistant"]
+    assert assistant_texts == ["press d"]  # only the kept tail turn survives
+    trace = (tmp_path / "t.jsonl").read_text()
+    compacts = [ln for ln in trace.splitlines() if '"kind": "compact"' in ln]
+    assert compacts and '"trigger": "headroom"' in compacts[0]
+    assert '"planned_max_tokens": 32768' in compacts[0]
+    assert '"prompt_tokens_before": 30357' in compacts[0]
+    assert '"tier": "summarize_then_drop"' in compacts[0]
+
+
+def test_fit_cap_binding_is_traced(tmp_path: Path):
+    calls = {"n": 0}
+
+    def chat(messages, on_usage=None, on_timings=None):
+        calls["n"] += 1
+        if on_usage is not None:
+            on_usage({"prompt_tokens": 100, "completion_tokens": 5})
+        if on_timings is not None and calls["n"] == 1:
+            on_timings({
+                "fit_capped": True, "requested_max_tokens": 32768, "sent_max_tokens": 3920,
+                "est_prompt_tokens": 52400, "context_tokens": 57344, "fit_margin_tokens": 1024,
+            })
+        return "press return" if calls["n"] == 1 else 'done "ok"'
+
+    _, execute = recorder()
+    brain.run("task", chat, execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    trace = (tmp_path / "t.jsonl").read_text()
+    assert '"kind": "fit_cap"' in trace
+    assert '"requested_max_tokens": 32768' in trace and '"sent_max_tokens": 3920' in trace
+
+
 def _tool_call(call_id, name, arguments):
     import json as _json
 
@@ -1071,6 +1148,45 @@ def test_settle_poll_retries_transient_capture_failures(tmp_path: Path, monkeypa
         settle_until_stable_s=5.0, settle_quiet_s=0.8,
     )
     assert result.done_claimed and calls["n"] >= 4  # 2 failures + stable pair
+
+
+def test_settle_polls_use_temp_paths_and_only_final_frame_persists(tmp_path: Path, monkeypatch):
+    # Poll hygiene (161420 f0002...f0037 spam): path-aware captures get
+    # TEMP paths for polls (deleted after), and exactly ONE persistent
+    # capture (path=None) for the settled frame.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    poll_paths: list[Path] = []
+    final_paths: list[Path] = []
+
+    def capture(path=None):
+        if path is not None:
+            poll_paths.append(Path(path))
+            if len(poll_paths) <= 3:
+                return write_png(Path(path), color=(0, 0, 0))  # flat loading polls
+            return _checker_png(Path(path))
+        png = tmp_path / f"final-{len(final_paths)}.png"
+        final_paths.append(png)
+        return _checker_png(png)
+
+    seen_msgs = []
+
+    def chat(messages):
+        seen_msgs.append([dict(m) for m in messages])
+        return "click 1 1" if len(seen_msgs) == 1 else 'done "ok"'
+
+    _, execute = recorder()
+    brain.run(
+        "t", chat, execute, max_turns=3, capture=capture, initial_frame=False,
+        settle_until_stable_s=10.0, settle_quiet_s=0.8, settle_poll_s=0.4,
+        settle_min_gradient=4.5, trace_path=tmp_path / "t.jsonl",
+    )
+    assert len(poll_paths) >= 5  # solids + checker pair to prove stability
+    assert all(not p.exists() for p in poll_paths)  # every temp poll deleted
+    assert len(final_paths) == 1 and final_paths[0].exists()  # only settled frame persists
+    trace = (tmp_path / "t.jsonl").read_text()
+    frame_lines = [ln for ln in trace.splitlines() if '"kind": "frame"' in ln]
+    assert len(frame_lines) == 1 and final_paths[0].name in frame_lines[0]
+    assert all(p.name not in trace for p in poll_paths)  # no poll path in trace
 
 
 def test_cycle_block_refuses_action_after_threshold_revisits(tmp_path: Path, monkeypatch):

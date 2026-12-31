@@ -116,8 +116,13 @@ class ModelLog:
                 parts.append(part)
         return {**message, "content": parts}
 
-    def write(self, turn: int, request: dict, response: dict) -> None:
-        """Append one model call: the request as sent, the response as received."""
+    def write(self, turn: int, request: dict, response: dict, note: str | None = None) -> None:
+        """Append one model call: the request as sent, the response as received.
+
+        ``note`` (optional) is stored verbatim on the entry - used for
+        per-call harness annotations such as a provider fit-cap binding,
+        so the capped ``max_tokens`` in the request is never unexplained.
+        """
         captured: list[datetime] = []
         messages = [self._message(m, captured) for m in request.get("messages", [])]
         entry = {
@@ -126,6 +131,7 @@ class ModelLog:
             "ts": (max(captured) if captured else _now()).isoformat(timespec="seconds"),
             "request": {**request, "messages": messages},
             "response": response,
+            **({"note": note} if note else {}),
         }
         self._ensure_dir()
         with self.path.open("a") as fh:

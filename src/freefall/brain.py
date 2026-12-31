@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
+import os
 import sys
+import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -129,7 +131,11 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 # middle turns after summarization as a last resort (also traced).
 #
 # Trigger (redesigned 2026-12-26 after run 20261226T161420 died at turn ~26
-# with "request (58003 tokens) exceeds the available context size (57344)"):
+# with "request (58003 tokens) exceeds the available context size (57344)",
+# and headroom-fixed after that run's post-mortem: prompt 30,357 +
+# max_tokens 32,768 > 57,344 ctx was already invalid while prompt alone
+# never reached the 40,000 trigger - the trigger must include the PLANNED
+# reply size, not just the prompt plus a turn margin):
 # the old trigger compared an ESTIMATE (chars/4 + 1200/image) against 40000
 # and never fired, because real mmproj image tokens run ~2x the estimate.
 # Estimates are not acceptable for a hard limit. Borrowed from OpenCode
@@ -392,6 +398,7 @@ def run(
     compact_threshold_tokens: int = 40_000,
     compact_keep_turns: int = 6,
     context_tokens: int = 57_344,
+    planned_max_tokens: int = 0,
     summarize: Callable[[list[dict]], str] | None = None,
     tools_mode: bool = False,
     batch_capture: bool = False,
@@ -470,6 +477,14 @@ def run(
     would exceed ``context_tokens`` (the hard server budget, default
     57344 = profile A's verified 56K), or reaches
     ``compact_threshold_tokens`` actual tokens - whichever is sooner.
+    Headroom (compaction-fix): when ``planned_max_tokens`` (the per-reply
+    cap the caller will send, e.g. 32768) is known, it joins the margin:
+    compact BEFORE sending when last_prompt + planned_max_tokens +
+    margin >= context_tokens - prompt 30,357 + 32,768 already exceeds a
+    57,344 window although the prompt alone is under every old trigger.
+    ``planned_max_tokens=0`` (default, direct/library callers) keeps the
+    historical margin-only trigger. Callers who know their cap (cli
+    ``--max-tokens``) must pass it.
     Tier order on trigger: (1) summarize-then-drop - the caller's
     ``summarize(segment)`` callable condenses the dropped segment (frames
     included) into a text summary inserted as a marked user message
@@ -552,6 +567,8 @@ def run(
         raise ValueError(f"compact_threshold_tokens must be >= 0, got {compact_threshold_tokens}")
     if context_tokens < 0:
         raise ValueError(f"context_tokens must be >= 0, got {context_tokens}")
+    if planned_max_tokens < 0:
+        raise ValueError(f"planned_max_tokens must be >= 0, got {planned_max_tokens}")
     # HI-16 None-sentinel resolution: None + capture => default-on; an
     # explicit False stays legal as the ablation (never fail loudly on it).
     want_initial = (capture is not None) if initial_frame is None else initial_frame
@@ -654,11 +671,11 @@ def run(
         finally:
             _charge_observe(seg, _s)
 
-    def _timed_capture(seg, *, in_settle: bool = False):
+    def _timed_capture(seg, *, in_settle: bool = False, path: Path | None = None, use_path: bool = False):
         assert capture is not None
         _s = time.monotonic_ns()
         try:
-            return capture()
+            return capture(path=path) if use_path else capture()
         finally:
             if seg is not None:
                 _d = time.monotonic_ns() - _s
@@ -666,6 +683,26 @@ def run(
                 seg["capture_n"] += 1
                 if not in_settle:
                     seg["capture_excl_ns"] += _d
+
+    # Settle-poll hygiene (compaction-fix): poll captures go to temp paths
+    # and are deleted again; only the final settled frame persists (under
+    # runs/frames via the backend's own capture(path=None)). Poll temp
+    # files that had to stand in as the sent frame (persistent final
+    # capture failed) are deleted once history has encoded them.
+    _poll_fallback_cleanup: list[Path] = []
+
+    def _poll_temp_path() -> Path:
+        fd, name = tempfile.mkstemp(prefix="freefall-poll-", suffix=".png")
+        os.close(fd)
+        return Path(name)
+
+    def _delete_poll(path: Path | None) -> None:
+        if path is not None:
+            Path(path).unlink(missing_ok=True)
+
+    def _cleanup_poll_fallbacks() -> None:
+        while _poll_fallback_cleanup:
+            _delete_poll(_poll_fallback_cleanup.pop())
 
     def _timed_execute(seg, cmd: Command, entry: dict | None = None) -> str:
         """Brain-boundary execute timing (canonical tool_exec_<verb>_ms for
@@ -821,6 +858,7 @@ def run(
             "max_turns": max_turns, "max_wall_time_s": max_wall_time_s,
             "compact_threshold_tokens": compact_threshold_tokens,
             "context_tokens": context_tokens,
+            "planned_max_tokens": planned_max_tokens,
         }
         if latency_header:
             for _k, _v in latency_header.items():
@@ -947,6 +985,19 @@ def run(
     except (TypeError, ValueError):
         chat_accepts_usage = False
         chat_accepts_timings = False
+    # Settle-poll hygiene: a capture callable that accepts ``path``
+    # (Computer.capture, cli session capture) can be given temp paths for
+    # polls; legacy no-arg captures keep the historical call shape.
+    capture_accepts_path = False
+    if capture is not None:
+        try:
+            _cap_params = inspect.signature(capture).parameters
+            capture_accepts_path = "path" in _cap_params or any(
+                p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                for p in _cap_params.values()
+            )
+        except (TypeError, ValueError):
+            capture_accepts_path = False
 
     def spend_prose_turn(turn_n: int) -> bool:
         """Count one non-action turn; True when the prose budget is spent."""
@@ -986,6 +1037,7 @@ def run(
                 "initial_frame": want_initial,
                 "per_action_frames": want_per_action,
                 "context_tokens": context_tokens,
+                "planned_max_tokens": planned_max_tokens,
                 "compact_threshold_tokens": compact_threshold_tokens,
                 "compact_keep_turns": compact_keep_turns,
                 "summarize": summarize is not None,
@@ -1044,11 +1096,18 @@ def run(
                 _prev = usage_state["prev_prompt"]
                 _delta = (last_prompt - _prev) if last_prompt is not None and _prev is not None else 0
                 margin = max(COMPACT_MARGIN_FLOOR, _delta if _delta > 0 else 0)
+                # Headroom (compaction-fix): the planned reply cap is part
+                # of what the NEXT request needs to fit. With the cli
+                # default 32768 against a 57344 window, prompt alone
+                # crossing ~21K already leaves no legal request.
+                headroom = margin + planned_max_tokens
                 est = _estimate_tokens(messages)
                 need = False
                 trigger = "estimated"
                 if last_prompt is not None:
-                    if last_prompt + margin > context_tokens or last_prompt >= compact_threshold_tokens:
+                    if planned_max_tokens and last_prompt + planned_max_tokens + margin >= context_tokens:
+                        need, trigger = True, "headroom"
+                    elif last_prompt + margin > context_tokens or last_prompt >= compact_threshold_tokens:
                         need, trigger = True, "actual"
                 elif est > compact_threshold_tokens:
                     need = True
@@ -1084,7 +1143,7 @@ def run(
                         # drop middle turns after summarization.
                         while (
                             kept > 1
-                            and _predicted(est_after) + margin > context_tokens
+                            and _predicted(est_after) + headroom > context_tokens
                             if prompt_before is not None
                             else kept > 1 and est_after > context_tokens
                         ):
@@ -1103,7 +1162,7 @@ def run(
                             note = "summary_failed_fallback_drop"
                         cand, dropped = _strip_old_images(messages, compact_keep_turns)
                         est_after = _estimate_tokens(cand)
-                        if dropped and _predicted(est_after) + margin <= context_tokens:
+                        if dropped and _predicted(est_after) + headroom <= context_tokens:
                             messages, tier_parts = cand, ["drop_images"]
                         else:
                             if dropped:
@@ -1113,14 +1172,14 @@ def run(
                                 cand2, removed_try = _compact(messages, kept)
                                 est_after = _estimate_tokens(cand2)
                                 removed = removed_try
-                                if removed_try == 0 or kept <= 1 or _predicted(est_after) + margin <= context_tokens:
+                                if removed_try == 0 or kept <= 1 or _predicted(est_after) + headroom <= context_tokens:
                                     break
                                 kept = max(1, kept // 2)
                             if removed:
                                 messages = cand2
                                 tier_parts.append("drop_middle")
                     still_too_big = (
-                        _predicted(est_after) + margin > context_tokens
+                        _predicted(est_after) + headroom > context_tokens
                         if prompt_before is not None
                         else est_after > context_tokens
                     )
@@ -1130,6 +1189,9 @@ def run(
                             "tier": "+".join(tier_parts) or "none",
                             "trigger": trigger,
                             "prompt_tokens_before": prompt_before,
+                            "planned_max_tokens": planned_max_tokens,
+                            "context_tokens": context_tokens,
+                            "margin_tokens": margin,
                             "prompt_tokens_after_est": _predicted(est_after),
                             "est_tokens_before": est_before,
                             "est_tokens_after": est_after,
@@ -1230,6 +1292,23 @@ def run(
                 raw_reply = _invoke_chat()
             if isinstance(raw_reply, dict):
                 _note_usage(raw_reply.get("usage"))
+            # Provider fit-cap (compaction-fix): trace whenever the cap
+            # bound this send - a capped reply budget (thinking!) must
+            # never be silent. Via on_timings (real provider) or the
+            # tools-mode dict's fit_cap/timings.
+            _fit = seg.get("provider_timings") or {}
+            if isinstance(raw_reply, dict):
+                _fit = raw_reply.get("fit_cap") or raw_reply.get("timings") or _fit
+            if isinstance(_fit, dict) and _fit.get("fit_capped"):
+                record({
+                    "turn": n, "kind": "fit_cap",
+                    "requested_max_tokens": _fit.get("requested_max_tokens"),
+                    "sent_max_tokens": _fit.get("sent_max_tokens"),
+                    "est_prompt_tokens": _fit.get("est_prompt_tokens"),
+                    "context_tokens": _fit.get("context_tokens", context_tokens or None),
+                    "fit_margin_tokens": _fit.get("fit_margin_tokens"),
+                    "note": "fit_cap bound: sent max_tokens capped to fit context headroom",
+                })
             tool_mode = isinstance(raw_reply, dict)
             raw_tool_calls: list[dict] = []
             if tool_mode:
@@ -1562,12 +1641,17 @@ def run(
                             _waited = 0.0
                             _quiet = 0.0
                             _last_fp = None
+                            _poll_keep: Path | None = None  # latest temp poll (fallback only)
+                            _poll_ok = False
                             while _waited < settle_until_stable_s:
                                 _step = min(_poll, settle_until_stable_s - _waited)
                                 time.sleep(_step)
                                 _waited += _step
+                                _poll_path = _poll_temp_path() if capture_accepts_path else None
                                 try:
-                                    png = _timed_capture(seg, in_settle=True)
+                                    _poll_png = _timed_capture(
+                                        seg, in_settle=True, path=_poll_path, use_path=capture_accepts_path
+                                    )
                                 except Exception:
                                     # Screenshot endpoints fail transiently under
                                     # rapid polling (measured in R2 screening,
@@ -1575,9 +1659,10 @@ def run(
                                     # the bound instead of killing the trial; if
                                     # the bound expires first, png stays None and
                                     # the turn simply sends no frame.
+                                    _delete_poll(_poll_path)
                                     _quiet = 0.0
                                     continue
-                                _fp = frame_fingerprint(png)
+                                _fp = frame_fingerprint(_poll_png)
                                 _frac = (frame_change_fraction(_last_fp, _fp)
                                          if _last_fp is not None and _fp is not None else None)
                                 if _frac is not None and _frac <= FRAME_UNCHANGED_THRESHOLD:
@@ -1585,12 +1670,47 @@ def run(
                                 else:
                                     _quiet = 0.0
                                 _last_fp = _fp
+                                _settled = False
                                 if _quiet >= _quiet_needed:
                                     if settle_min_gradient is None:
+                                        _settled = True
+                                    else:
+                                        _grad = content_gradient(_poll_png)
+                                        if _grad is None or _grad >= settle_min_gradient:
+                                            _settled = True
+                                if capture_accepts_path:
+                                    # Poll hygiene: temp polls are deleted as
+                                    # soon as their fingerprint is taken; the
+                                    # latest one survives only as fallback if
+                                    # the persistent final capture below fails.
+                                    _delete_poll(_poll_keep if _poll_keep != _poll_png else None)
+                                    _poll_keep = _poll_png
+                                    _poll_ok = True
+                                else:
+                                    png = _poll_png
+                                if _settled:
+                                    break
+                            if capture_accepts_path and _poll_ok:
+                                # ONE persistent final capture (backend chooses
+                                # runs/frames path + any capture noting); all
+                                # temp polls are then deleted.
+                                png = None
+                                for _attempt in range(2):
+                                    try:
+                                        png = _timed_capture(seg, in_settle=True, path=None, use_path=True)
                                         break
-                                    _grad = content_gradient(png)
-                                    if _grad is None or _grad >= settle_min_gradient:
-                                        break
+                                    except Exception:
+                                        png = None
+                                if png is not None:
+                                    _delete_poll(_poll_keep)
+                                else:
+                                    # Persistent capture failed twice: the
+                                    # latest temp poll stands in as the sent
+                                    # frame, deleted after history encodes it.
+                                    png = _poll_keep
+                                    if _poll_keep is not None:
+                                        _poll_fallback_cleanup.append(_poll_keep)
+                                _poll_keep = None
                         else:
                             time.sleep(SETTLE_S if settle_s is None else settle_s)
                             png = _timed_capture(seg, in_settle=True)
@@ -1711,6 +1831,7 @@ def run(
                         result.stopped = "no_progress"
                         result.summary = f"no progress: {reason}"
                         record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
+                        _cleanup_poll_fallbacks()  # frame reads are done; temp poll may go
                         _emit_turn(n, seg)
                         return result
                     warn = None
@@ -1783,6 +1904,7 @@ def run(
                     seen_frames.append((n, _fp, _digest))
 
             _timed_history(seg, _append_history, results)
+            _cleanup_poll_fallbacks()  # history encoded any temp-poll fallback frame
             _emit_turn(n, seg)
     except BaseException as exc:  # HI-20: terminal entry must name the failure
         error = exc
@@ -1794,6 +1916,7 @@ def run(
         elif result.stopped == "budget" and not result.summary:
             # Honest budget-end summary (surfaced by CLI, not trace-only).
             result.summary = f"turn budget {max_turns} exhausted without done"
+        _cleanup_poll_fallbacks()
         if trace:
             record(
                 {
