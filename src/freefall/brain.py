@@ -477,9 +477,12 @@ def run(
     back instead (HI-10: it fires after that repeat already executed, so
     it prevents the 3rd+, it does not make repeats safe). Both stops are
     recorded in the trace.
-    A turn containing an ok ``wait`` resets both streaks instead (HI-01,
-    Audit A): waiting during a legit load produces unchanged frames by
-    design, and repeated ``wait`` lines must not trip the breaker.
+    A turn containing an ok ``wait`` resets both streaks only when the
+    frame after the wait actually changed vs before it (HI-01 preserved
+    for the legit page-load case: skeleton -> content). Waits on an
+    unchanged (or unobserved) frame count toward both streaks like any
+    other command, so wait-looping on a static screen stops via
+    ``no_progress`` instead of never tripping the breaker.
 
     Stuck rescue (IMPROVE-A, ``stuck_rescue=True``, off by default): where the
     no-progress breaker would stop the run (identical-command or
@@ -1836,10 +1839,18 @@ def run(
                     and _change_now is not None
                     and _change_now > FRAME_UNCHANGED_THRESHOLD
                 )
-                if any(c.ok and c.verb == "wait" for c in commands) or _scroll_progressed:
-                    # HI-01 waits — and (2026-12-26) scrolls that visibly
-                    # moved the screen — reset, not feed, both streaks:
-                    # repeating scroll down a long page IS progress.
+                _wait_progressed = (
+                    any(c.ok and c.verb == "wait" for c in commands)
+                    and _change_now is not None
+                    and _change_now > FRAME_UNCHANGED_THRESHOLD
+                )
+                if _wait_progressed or _scroll_progressed:
+                    # HI-01 waits whose frame actually changed — and
+                    # (2026-12-26) scrolls that visibly moved the screen —
+                    # reset, not feed, both streaks: repeating scroll down
+                    # a long page IS progress, and so is waiting for a
+                    # skeleton to become content. Unchanged-frame waits
+                    # fall through and count like any other command.
                     same_cmd_streak = 0
                     same_frame_streak = 0
                     prev_cmd_key = None

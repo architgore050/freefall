@@ -1,4 +1,7 @@
 import base64
+import http.client
+import io
+import json
 import urllib.error
 from pathlib import Path
 
@@ -218,6 +221,81 @@ def test_connection_failures_are_classified_retryable(monkeypatch):
     with pytest.raises(ProviderError) as excinfo:
         provider._post("http://x/chat", b"{}", 5)
     assert excinfo.value.retryable
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+        ConnectionResetError(104, "Connection reset by peer"),
+        BrokenPipeError(32, "Broken pipe"),
+        http.client.BadStatusLine("bogus status line"),
+    ],
+)
+def test_dead_connection_failures_are_retryable_provider_errors(monkeypatch, exc):
+    # waitfix (run 20261231T192952): RemoteDisconnected from a dead server
+    # connection escaped _post raw past cli's ProviderError handler.
+    def raising_urlopen(req, timeout=None):
+        raise exc
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", raising_urlopen)
+    with pytest.raises(ProviderError) as excinfo:
+        provider._post("http://x/chat", b"{}", 5)
+    assert excinfo.value.retryable
+    assert type(exc).__name__ in str(excinfo.value)
+
+
+def test_remote_disconnected_is_retried_by_chat(monkeypatch):
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    calls = []
+
+    def flaky_urlopen(req, timeout=None):
+        calls.append(req)
+        if len(calls) == 1 and not isinstance(req, str):  # /props probe is a str
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        return Resp(json.dumps({"choices": [{"message": {"content": "ok"}}]}).encode())
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", flaky_urlopen)
+    monkeypatch.setattr(provider.time, "sleep", lambda s: None)
+    text = provider.chat(
+        "http://x/v1", "m", [{"role": "user", "content": "hi"}],
+        max_tokens=10, timeout_s=5,
+    )
+    assert text == "ok"
+    assert len(calls) == 2  # initial attempt + exactly one retry
+
+
+def test_http_error_stays_non_retryable(monkeypatch):
+    def raising_urlopen(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, 500, "err", {}, io.BytesIO(b"boom"))
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", raising_urlopen)
+    with pytest.raises(ProviderError) as excinfo:
+        provider._post("http://x/chat", b"{}", 5)
+    assert not excinfo.value.retryable
+    assert "HTTP 500" in str(excinfo.value)
+
+
+def test_cli_remote_disconnected_exits_gracefully_without_traceback(tmp_path: Path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FREEFALL_MODEL_LOG_DIR", str(tmp_path / "model-io"))
+
+    def raising_urlopen(req, timeout=None):
+        raise http.client.RemoteDisconnected("Remote end closed connection without response")
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", raising_urlopen)
+    monkeypatch.setattr(provider.time, "sleep", lambda s: None)
+    assert cli.main(["run", "--text", "hi"]) == 1
+    captured = capsys.readouterr()
+    assert "provider error" in captured.err
+    assert "RemoteDisconnected" in captured.err
+    assert "Traceback" not in captured.out + captured.err
 
 
 def test_thinking_mode_is_sent_explicitly(monkeypatch):
