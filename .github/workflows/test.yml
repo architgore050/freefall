@@ -1,0 +1,34 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install (dev + portal + voice extras)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev,portal,voice]"
+
+      - name: Run tests (headless)
+        # PYTEST_DISABLE_PLUGIN_AUTOLOAD: a system ROS pytest plugin breaks
+        # collection on the dev machines this suite was written on; disabling
+        # plugin autoload keeps CI hermetic too. umask 022 is required by the
+        # trust tests (a group-writable umask makes 0600 assertions fail).
+        run: |
+          umask 022
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest -p no:cacheprovider -q

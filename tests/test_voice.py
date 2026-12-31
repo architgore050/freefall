@@ -1,3 +1,4 @@
+import importlib.util
 import signal
 import sys
 import types
@@ -301,7 +302,9 @@ PARAKEET_WAV = voice.STT_MODEL_DIR / "test_wavs" / "0.wav"
 
 
 @pytest.mark.skipif(
-    not (voice.STT_MODEL_DIR / "encoder.int8.onnx").exists(), reason="Parakeet model not installed"
+    not (voice.STT_MODEL_DIR / "encoder.int8.onnx").exists()
+    or importlib.util.find_spec("sherpa_onnx") is None,
+    reason="Parakeet model or sherpa-onnx ([voice] extra) not installed",
 )
 def test_parakeet_transcribes_a_real_wav(tmp_path: Path):
     wav = PARAKEET_WAV if PARAKEET_WAV.exists() else FIXTURE
