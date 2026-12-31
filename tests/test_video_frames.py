@@ -274,7 +274,7 @@ def test_evalharness_video_frames_row(tmp_path, monkeypatch):
     ab = evalharness.Ablation("video-frames", per_action_frames=True, video_frames=True)
     task = next(t for t in evalharness.TASKS if t.id == "calc-2plus2")
     row = evalharness.run_task(task, evalharness.mock_chat_factory(task),
-                                ablation=ab, capture=capture, settle_until_stable_s=None)
+                                ablation=ab, capture=capture)
     assert row["video_frames"] is True
     assert row["video_sent"] is True
 

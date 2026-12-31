@@ -175,8 +175,8 @@ def test_combo_defaults_on_and_recorded_per_row():
     chat = evalharness.mock_chat_factory(task)
     row = evalharness.run_task(task, chat)
     assert row["cycle_memory"] is True and row["numbers_first_prompt"] is False
-    assert row["settle_until_stable_s"] is None and row["settle_quiet_s"] == 1.6
-    assert row["settle_min_gradient"] == 4.5 and row["settle_poll_s"] == 0.9
+    # settle-until-stable removed (frame-matching.md): no settle row fields.
+    assert "settle_until_stable_s" not in row and "settle_min_gradient" not in row
     assert row["prompt_sha256"] == hashlib.sha256(
         SYSTEM.encode()
     ).hexdigest()[:12]
@@ -184,14 +184,11 @@ def test_combo_defaults_on_and_recorded_per_row():
     off_chat = evalharness.mock_chat_factory(task)
     off = evalharness.run_task(
         task, off_chat, cycle_memory=False, numbers_first_prompt=False,
-        settle_until_stable_s=None, settle_quiet_s=None,
-        settle_min_gradient=None, settle_poll_s=None,
     )
     assert off["cycle_memory"] is False and off["numbers_first_prompt"] is False
-    assert off["settle_until_stable_s"] is None
     assert off_chat.seen[0][0]["content"] == SYSTEM
     # numbers-first is off in both now (overfit-audit), so prompts match;
-    # the regimes differ only in cycle-memory/settle row fields above.
+    # the regimes differ only in the cycle-memory row field above.
     assert off["prompt_sha256"] == row["prompt_sha256"]
 
 
@@ -213,10 +210,7 @@ def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
     monkeypatch.setattr(cli, "_run", fake_run)
     monkeypatch.setattr(cli, "_voice", fake_voice)
     monkeypatch.setattr(cli, "_evalharness", fake_eval)
-    combo = dict(
-        cycle_memory=True, numbers_first_prompt=False, settle_until_stable_s=0.0,
-        settle_quiet_s=1.6, settle_min_gradient=4.5, settle_poll_s=0.9,
-    )
+    combo = dict(cycle_memory=True, numbers_first_prompt=False)
     assert cli.main(["run", "--text", "x"]) == 0
     assert cli.main(["voice"]) == 0
     assert cli.main(["evalharness"]) == 0
@@ -225,12 +219,13 @@ def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
         assert args.thinking == "off"  # thinking default stays off
         for field, want in combo.items():
             assert getattr(args, field) == want, (key, field, getattr(args, field))
-    # Opt-outs: boolean negations + settle bound 0 disable settle polling.
+        # settle-until-stable removed: flags must not exist on any subcommand.
+        assert not hasattr(args, "settle_until_stable_s")
+    # Opt-outs: boolean negations.
     assert cli.main(["run", "--text", "x", "--no-cycle-memory",
-                     "--no-numbers-first-prompt", "--settle-until-stable-s", "0"]) == 0
+                     "--no-numbers-first-prompt"]) == 0
     off = captured["run"]
     assert off.cycle_memory is False and off.numbers_first_prompt is False
-    assert off.settle_until_stable_s == 0.0
 
 
 def test_cli_evalharness_mock_writes_jsonl_and_summary(tmp_path: Path, monkeypatch):
