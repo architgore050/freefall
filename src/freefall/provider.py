@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import base64
 import json
+import subprocess
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -98,6 +100,111 @@ def draw_grid_overlay(raw: bytes, step: int = 100) -> bytes:
     return buf.getvalue()
 
 
+class VideoEncodeError(RuntimeError):
+    """ffmpeg could not compose the frame sequence into an mp4.
+
+    Callers (brain ``--video-frames``) fall back to per-frame image parts
+    and trace the fallback; a video-mode failure must never lose the
+    post-action frame(s)."""
+
+
+# Basalt/Qwen4-VL native sampling (engines/src/basalt-fork docs/running.md
+# §Video): 2 fps default, max_frames 4-768, each PAIR of sampled frames is
+# read as one picture - so a video costs ~one image per frame pair
+# (measured 2026-12-31, docs/report-inputs/video-frames.md).
+VIDEO_FPS = 2.0
+VIDEO_MIN_MAX_FRAMES = 4
+
+
+def _model_frame_bytes(raw: bytes, *, scale: float, grid_step: int | None) -> bytes:
+    """Model-bound preprocessing shared by image and video parts: optional
+    downsize, then optional grid overlay. Undecodable input (test fakes)
+    falls back to the original bytes, as ``image_part`` always has."""
+    if scale < 1.0 or grid_step is not None:
+        try:
+            import io
+
+            from PIL import Image
+
+            if scale < 1.0:
+                with Image.open(io.BytesIO(raw)) as im:
+                    w, h = im.size
+                    small = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
+                    buf = io.BytesIO()
+                    small.save(buf, format="PNG")
+                raw = buf.getvalue()
+            if grid_step is not None:
+                raw = draw_grid_overlay(raw, grid_step)
+        except Exception:
+            pass  # fake/undecodable frame in tests: send original bytes
+    return raw
+
+
+def _default_ffmpeg_runner(argv: list[str]) -> int:
+    return subprocess.run(argv, capture_output=True, timeout=60).returncode
+
+
+def video_part(
+    pngs: list[Path],
+    *,
+    scale: float = 1.0,
+    grid_step: int | None = None,
+    fps: float = VIDEO_FPS,
+    runner=None,
+) -> dict:
+    """One OpenAI ``video_url`` content part composing the turn's frames.
+
+    Frames (already captured, in action order) are model-preprocessed the
+    same way as ``image_part`` (scale/grid), written to a temp dir and
+    encoded with ffmpeg (libx264/yuv420p, ``pad`` to even dimensions) at
+    ``fps``. The part carries ``fps`` and ``max_frames`` (Basalt's minimum
+    is 4; a 1-2 frame clip still costs one frame-pair, measured). Raises
+    :class:`VideoEncodeError` on any ffmpeg failure - the caller falls
+    back to image parts. ``runner(argv) -> returncode`` is injectable for
+    tests (a fake writes the output file instead of encoding)."""
+    if not pngs:
+        raise VideoEncodeError("video_part needs at least one frame")
+    if not 0 < scale <= 1:
+        raise ValueError(f"screenshot scale must be in (0, 1], got {scale}")
+    if grid_step is not None and (grid_step <= 0 or 1000 % grid_step):
+        raise ValueError(f"grid step must divide 1000 and be > 0, got {grid_step}")
+    if fps <= 0:
+        raise ValueError(f"video fps must be > 0, got {fps}")
+    run = runner or _default_ffmpeg_runner
+    with tempfile.TemporaryDirectory(prefix="freefall-video-") as td:
+        tmp = Path(td)
+        for i, png in enumerate(pngs):
+            raw = _model_frame_bytes(Path(png).read_bytes(), scale=scale, grid_step=grid_step)
+            (tmp / f"f{i:03d}.png").write_bytes(raw)
+        out = tmp / "clip.mp4"
+        argv = [
+            "ffmpeg", "-y",
+            "-framerate", str(fps),
+            "-i", str(tmp / "f%03d.png"),
+            "-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-movflags", "+faststart",
+            str(out),
+        ]
+        try:
+            rc = run(argv)
+        except Exception as exc:
+            raise VideoEncodeError(f"ffmpeg runner failed: {type(exc).__name__}: {exc}") from exc
+        if rc != 0:
+            raise VideoEncodeError(f"ffmpeg exited {rc} composing {len(pngs)} frame(s)")
+        if not out.exists() or out.stat().st_size == 0:
+            raise VideoEncodeError("ffmpeg produced no output")
+        data = base64.b64encode(out.read_bytes()).decode("ascii")
+    return {
+        "type": "video_url",
+        "video_url": {
+            "url": f"data:video/mp4;base64,{data}",
+            "fps": fps,
+            "max_frames": max(VIDEO_MIN_MAX_FRAMES, len(pngs)),
+        },
+    }
+
+
 def image_part(png: Path, *, scale: float = 1.0, grid_step: int | None = None) -> dict:
     """One OpenAI ``image_url`` content part for a local PNG, as a data URL.
 
@@ -116,24 +223,7 @@ def image_part(png: Path, *, scale: float = 1.0, grid_step: int | None = None) -
         raise ValueError(f"screenshot scale must be in (0, 1], got {scale}")
     if grid_step is not None and (grid_step <= 0 or 1000 % grid_step):
         raise ValueError(f"grid step must divide 1000 and be > 0, got {grid_step}")
-    raw = Path(png).read_bytes()
-    if scale < 1.0 or grid_step is not None:
-        try:
-            import io
-
-            from PIL import Image
-
-            if scale < 1.0:
-                with Image.open(io.BytesIO(raw)) as im:
-                    w, h = im.size
-                    small = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), Image.LANCZOS)
-                    buf = io.BytesIO()
-                    small.save(buf, format="PNG")
-                raw = buf.getvalue()
-            if grid_step is not None:
-                raw = draw_grid_overlay(raw, grid_step)
-        except Exception:
-            pass  # fake/undecodable frame in tests: send original bytes
+    raw = _model_frame_bytes(Path(png).read_bytes(), scale=scale, grid_step=grid_step)
     data = base64.b64encode(raw).decode("ascii")
     return {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{data}"}}
 

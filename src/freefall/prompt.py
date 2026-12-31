@@ -107,6 +107,18 @@ Batching rules:
   whose later ones don't depend on seeing intermediate screens."""
 
 
+# VIDEO-FRAMES ablation (--video-frames, default OFF): appended only when
+# video delivery is on. The turn's post-action frames arrive as ONE short
+# video clip in action order instead of one image per action; the LAST
+# frame is the current screen (use it for click coordinates).
+VIDEO_FRAMES_RULES = """\
+Video-frames rules:
+- The screens after this turn's actions are sent as ONE short video clip
+  (frames in action order, 2 frames per second) instead of separate images.
+- Use the LAST frame of the clip as the current screen for click
+  coordinates; earlier frames show what changed between actions."""
+
+
 # REPEAT-EXP-2 Round-3 ablation (--numbers-first-prompt): prefer screens that
 # already show the needed numbers (list cards, summary/aggregate views) over
 # opening every item; open an item only when its numbers are visible nowhere

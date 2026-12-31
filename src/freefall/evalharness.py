@@ -28,7 +28,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import BATCH_RULES, NUMBER_FIRST_RULES, build_system, grid_rules
+from .prompt import BATCH_RULES, NUMBER_FIRST_RULES, VIDEO_FRAMES_RULES, build_system, grid_rules
 from .provider import THINKING_MODES
 
 # Dev-side ablation prompt ONLY (not a product variant): the tool ships ONE
@@ -166,6 +166,7 @@ class Ablation:
     initial_frame: bool = False
     per_action_frames: bool = False
     batch_capture: bool = False
+    video_frames: bool = False
 
     @property
     def needs_capture(self) -> bool:
@@ -251,7 +252,18 @@ def _saw_image(messages_seen: list[list[dict]]) -> bool:
         for msg in messages:
             content = msg.get("content")
             if isinstance(content, list) and any(
-                part.get("type") == "image_url" for part in content
+                part.get("type") in ("image_url", "video_url") for part in content
+            ):
+                return True
+    return False
+
+
+def _saw_video(messages_seen: list[list[dict]]) -> bool:
+    for messages in messages_seen:
+        for msg in messages:
+            content = msg.get("content")
+            if isinstance(content, list) and any(
+                part.get("type") == "video_url" for part in content
             ):
                 return True
     return False
@@ -288,6 +300,7 @@ def run_task(
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
+    video_frames: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,
@@ -317,11 +330,14 @@ def run_task(
     if tool_state is not None:
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
     batch_capture = bool(batch_capture or ablation.batch_capture)
+    video_frames = bool(video_frames or ablation.video_frames)
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
     # handed; the row sha must describe the prompt actually sent.
     effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
     if batch_capture:  # brain.run appends BATCH_RULES last (after numbers-first)
         effective_system = f"{effective_system}\n{BATCH_RULES}\n"
+    if video_frames:  # brain.run appends VIDEO_FRAMES_RULES after batch rules
+        effective_system = f"{effective_system}\n{VIDEO_FRAMES_RULES}\n"
     if grid_step is not None:
         effective_system = f"{effective_system}\n{grid_rules(grid_step)}\n"
     seen: list[list[dict]] = []
@@ -344,6 +360,7 @@ def run_task(
             "thinking": thinking,
             "tools": tool_state is not None,
             "batch_capture": batch_capture,
+            "video_frames": video_frames,
             "cycle_memory": cycle_memory,
             "settle_until_stable_s": settle_until_stable_s,
             "settle_quiet_s": settle_quiet_s,
@@ -377,6 +394,7 @@ def run_task(
                 settle_poll_s=settle_poll_s,
                 numbers_first_prompt=numbers_first_prompt,
                 batch_capture=batch_capture,
+                video_frames=video_frames,
                 stuck_rescue=stuck_rescue,
                 grid_step=grid_step,
             )
@@ -389,6 +407,7 @@ def run_task(
                 error=f"{type(exc).__name__}: {exc}",
                 **score(task, executor.commands),
                 image_sent=_saw_image(seen),
+                video_sent=_saw_video(seen),
             )
             return row
     row.update(
@@ -399,6 +418,7 @@ def run_task(
         turns=len(result.turns),
         **score(task, executor.commands),
         image_sent=_saw_image(seen),
+        video_sent=_saw_video(seen),
     )
     return row
 
@@ -432,6 +452,7 @@ def run_all(
     settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
+    video_frames: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
     latency_path: Path | None = None,
@@ -461,6 +482,7 @@ def run_all(
                     settle_poll_s=settle_poll_s,
                     numbers_first_prompt=numbers_first_prompt,
                     batch_capture=batch_capture,
+                    video_frames=video_frames,
                     stuck_rescue=stuck_rescue,
                     grid_step=grid_step,
                     latency_path=latency_path,
