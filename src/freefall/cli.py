@@ -20,13 +20,26 @@ from datetime import datetime, timezone
 from collections.abc import Callable
 from pathlib import Path
 
-from . import brain, desktop, evalharness, observe, provider, voice
+from . import brain, evalharness, provider
 from .commands import tool_schemas
-from .portal import PortalError
 from .computer import HostComputer, VmComputer
 from .dryrun import DryRun
-from .live import Live
 from .model_log import ModelLog
+
+# desktop/observe/portal (dbus-next, the [portal] extra) and voice (numpy +
+# sherpa-onnx/piper/edge-tts, the [voice] extra) are imported lazily inside
+# the functions that need them, so `freefall --help` and a text-only dry run
+# work on a core install with neither extra present.
+
+
+def _portal_exceptions() -> tuple[type[BaseException], ...]:
+    """(PortalError, CaptureError) when the [portal] extra is installed, else ()."""
+    try:
+        from .observe import CaptureError
+        from .portal import PortalError
+    except ImportError:
+        return ()
+    return (PortalError, CaptureError)
 
 DEFAULT_BASE_URL = "http://127.0.0.1:8080/v1"
 DEFAULT_MODEL = "holo4-27b"
@@ -159,6 +172,8 @@ class _Session:
         self.computer = VmComputer(frames) if self.is_vm else HostComputer(frames)
 
         def capture() -> Path:
+            from . import observe
+
             png = self.computer.capture()
             self.model_log.note_capture(png)
             print(f"frame: {png} ({'x'.join(map(str, observe.screen_size(png)))})")
@@ -203,14 +218,14 @@ class _Session:
             self.base_url, args.model, args.timeout, self.model_log, latency_sink=self._latency_sink
         )
 
-        self.desk: desktop.Desktop | None = None
+        self.desk = None
         if self.live_effective:
             # host+--live: HostComputer.open() is the old branch verbatim
             # (Desktop open, display_size, screen line, Live executor).
             # vm: VmComputer.open() boots the VM (no --live needed).
             try:
                 self.computer.open()
-            except PortalError:
+            except _portal_exceptions():
                 self.computer.close()
                 raise
             self.desk = getattr(self.computer, "desktop", None)
@@ -257,12 +272,18 @@ class _Session:
 
 def _run(args: argparse.Namespace) -> int:
     try:
-        session = _Session(args, speak=voice.TTS().speak)
-    except PortalError as exc:
+        from . import voice
+
+        speak = voice.TTS().speak
+    except ImportError:  # [voice] extra absent: text-only run stays silent
+        speak = None
+    try:
+        session = _Session(args, speak=speak)
+    except _portal_exceptions() as exc:
         print(f"freefall: portal error: {exc}", file=sys.stderr)
         return 1
     except (RuntimeError, OSError, ImportError) as exc:  # e.g. VM boot/docker/deps unavailable
-        print(f"freefall: computer error: {exc} (VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
+        print(f"freefall: computer error: {exc} (host live/observe needs the [portal] extra; VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
         return 1
 
     session.banner()
@@ -326,7 +347,7 @@ def _run(args: argparse.Namespace) -> int:
     except provider.ProviderError as exc:
         print(f"freefall: provider error: {exc}", file=sys.stderr)
         return 1
-    except (PortalError, observe.CaptureError, RuntimeError) as exc:
+    except (*_portal_exceptions(), RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -348,12 +369,17 @@ def _run(args: argparse.Namespace) -> int:
 
 def _voice(args: argparse.Namespace) -> int:
     try:
+        from . import voice
+    except ImportError as exc:
+        print(f"freefall: voice needs the [voice] extra (pip install 'freefall[voice]'): {exc}", file=sys.stderr)
+        return 1
+    try:
         session = _Session(args)
-    except PortalError as exc:
+    except _portal_exceptions() as exc:
         print(f"freefall: portal error: {exc}", file=sys.stderr)
         return 1
     except (RuntimeError, OSError, ImportError) as exc:  # e.g. VM boot/docker/deps unavailable
-        print(f"freefall: computer error: {exc} (VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
+        print(f"freefall: computer error: {exc} (host live/observe needs the [portal] extra; VM backend needs the OSWorld venv deps: run via evals/osworld/.venv/bin/python)", file=sys.stderr)
         return 1
 
     session.banner()
@@ -404,7 +430,7 @@ def _voice(args: argparse.Namespace) -> int:
             screenshot_scale=getattr(args, "screenshot_scale", 1.0),
             grid_step=_grid_step(args),
         )
-    except (provider.ProviderError, PortalError, observe.CaptureError, RuntimeError) as exc:
+    except (provider.ProviderError, *_portal_exceptions(), RuntimeError) as exc:
         print(f"freefall: {exc}", file=sys.stderr)
         return 1
     finally:
@@ -487,6 +513,8 @@ def _evalharness(args: argparse.Namespace) -> int:
             counter = {"n": 0}
 
             def capture() -> Path:
+                from . import observe
+
                 counter["n"] += 1
                 png = observe.capture(frames_dir / f"{task.id}-{counter['n']:04d}.png")
                 model_log.note_capture(png)

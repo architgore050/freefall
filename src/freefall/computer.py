@@ -255,18 +255,9 @@ class HostComputer:
         display_size_fn=None,
     ):
         self.frames_dir = Path(frames_dir) if frames_dir is not None else Path("runs") / "frames"
-        if desktop_factory is None:
-            from .desktop import Desktop
-
-            desktop_factory = Desktop
-        if capture_fn is None:
-            from . import observe
-
-            capture_fn = observe.capture
-        if display_size_fn is None:
-            from . import observe
-
-            display_size_fn = observe.display_size
+        # Defaults stay None (unresolved) until first use: desktop/observe
+        # pull in dbus-next (the [portal] extra), and constructing a
+        # HostComputer for a text-only dry run must not require it.
         self._desktop_factory = desktop_factory
         self._capture_fn = capture_fn
         self._display_size_fn = display_size_fn
@@ -280,18 +271,39 @@ class HostComputer:
     def desk(self):
         return self.desktop
 
+    def _resolve_desktop_factory(self):
+        if self._desktop_factory is None:
+            from .desktop import Desktop
+
+            self._desktop_factory = Desktop
+        return self._desktop_factory
+
+    def _resolve_capture_fn(self):
+        if self._capture_fn is None:
+            from . import observe
+
+            self._capture_fn = observe.capture
+        return self._capture_fn
+
+    def _resolve_display_size_fn(self):
+        if self._display_size_fn is None:
+            from . import observe
+
+            self._display_size_fn = observe.display_size
+        return self._display_size_fn
+
     def open(self) -> None:
         from .live import Live
         from .portal import PortalError
 
-        desk = self._desktop_factory()
+        desk = self._resolve_desktop_factory()()
         try:
             desk.open()
         except PortalError:
             desk.close()
             raise
         self.desktop = desk
-        size = self._display_size_fn()
+        size = self._resolve_display_size_fn()()
         print(f"screen: {size[0]}x{size[1]}")
         self._size = (int(size[0]), int(size[1]))
         self.executor = Live(desk, self._size)
@@ -304,7 +316,7 @@ class HostComputer:
         if path is None:
             self._n += 1
             path = self.frames_dir / f"f{self._n:04d}.png"
-        return self._capture_fn(Path(path))
+        return self._resolve_capture_fn()(Path(path))
 
     def screen_size(self) -> tuple[int, int]:
         if self._size is not None:
@@ -314,7 +326,7 @@ class HostComputer:
         stream = getattr(self.desktop, "size", None)
         if stream and int(stream[0]) > 0 and int(stream[1]) > 0:
             return (int(stream[0]), int(stream[1]))
-        size = self._display_size_fn()
+        size = self._resolve_display_size_fn()()
         return (int(size[0]), int(size[1]))
 
     def run(self, cmd: Command) -> str:

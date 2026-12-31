@@ -1,19 +1,64 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "freefall"
 version = "0.1.0"
-description = "Bare-bones local computer-use brain"
+description = "Local voice + vision computer-use agent: talk or type a task, a local model sees your screen and acts on your desktop."
+readme = "README.md"
 requires-python = ">=3.11"
+license = "MIT"
+authors = [
+    {name = "architgore050"},
+]
+keywords = ["computer-use", "vision-language-model", "local-ai", "voice-assistant", "llama.cpp"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: End Users/Desktop",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Desktop Environment",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# Pillow is the only core dependency: screenshot scaling, the coordinate
+# grid overlay and frame-diff all use it, and the text-only dry-run path
+# degrades gracefully without it. Everything heavier is optional:
+#   portal - dbus-next, for GNOME/Wayland screen capture + remote input
+#   voice  - numpy + sherpa-onnx (STT) + piper-tts / edge-tts (TTS)
 dependencies = ["Pillow>=10"]
 
 [project.optional-dependencies]
-dev = ["pytest"]
+portal = ["dbus-next>=0.2"]
+voice = [
+    "numpy>=1.26",
+    "sherpa-onnx>=1.9",
+    "piper-tts>=1.2",
+    "edge-tts>=7.0",
+]
+all = [
+    "dbus-next>=0.2",
+    "numpy>=1.26",
+    "sherpa-onnx>=1.9",
+    "piper-tts>=1.2",
+    "edge-tts>=7.0",
+]
+dev = ["pytest>=8"]
 
 [project.scripts]
 freefall = "freefall.cli:main"
 
+[project.urls]
+Homepage = "https://github.com/architgore050/freefall"
+Repository = "https://github.com/architgore050/freefall"
+Issues = "https://github.com/architgore050/freefall/issues"
+
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
