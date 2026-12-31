@@ -87,15 +87,15 @@ class ModelLog:
         payload = url.split(",", 1)[1] if "," in url else url
         return self._captures.get(payload) or _now()
 
-    def _asset(self, url: str) -> str:
-        """Save one image data URL once; return its file path."""
+    def _asset(self, url: str, *, kind: str = "img", suffix: str = "png") -> str:
+        """Save one media data URL once; return its file path."""
         if url in self._assets:
             return self._assets[url]
         self._ensure_dir()
         stamp = self._capture_time(url).strftime("%Y%m%dT%H%M%S")
         n = self._counts.get(stamp, 0) + 1
         self._counts[stamp] = n
-        path = self.dir / f"img-{stamp}-{n}.png"
+        path = self.dir / f"{kind}-{stamp}-{n}.{suffix}"
         payload = url.split(",", 1)[1] if "," in url else url
         path.write_bytes(base64.b64decode(payload))
         os.chmod(path, 0o600)
@@ -112,6 +112,16 @@ class ModelLog:
                 url = part["image_url"]["url"]
                 captured.append(self._capture_time(url))
                 parts.append({"type": "image_path", "path": self._asset(url)})
+            elif part.get("type") == "video_url" and isinstance(part.get("video_url"), dict):
+                # --video-frames: never inline the mp4 either; save it once
+                # as vid-<stamp>-<n>.mp4 and keep the sampling options.
+                url = part["video_url"]["url"]
+                captured.append(self._capture_time(url))
+                logged = {"type": "video_path", "path": self._asset(url, kind="vid", suffix="mp4")}
+                for opt in ("fps", "max_frames"):
+                    if opt in part["video_url"]:
+                        logged[opt] = part["video_url"][opt]
+                parts.append(logged)
             else:
                 parts.append(part)
         return {**message, "content": parts}

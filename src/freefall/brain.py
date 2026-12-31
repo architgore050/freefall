@@ -27,11 +27,12 @@ from .prompt import (
     NUMBER_FIRST_RULES,
     SHORT_COMMAND_RULES,
     TRAVERSAL_RULES,
+    VIDEO_FRAMES_RULES,
     build_system,
     grid_rules,
     task_message,
 )
-from .provider import image_part
+from .provider import VideoEncodeError, image_part, video_part
 
 
 @runtime_checkable
@@ -150,10 +151,36 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 # and as the scaling ruler for predicting post-compaction size.
 
 IMAGE_TOKEN_ESTIMATE = 1200
+# VIDEO-FRAMES (--video-frames, measured 2026-12-31 on Basalt Agent-Venus,
+# docs/report-inputs/video-frames.md): the server samples 2 fps and reads
+# each PAIR of sampled frames as one picture, so a video part costs about
+# one image per frame pair (640x360: 686 tok/6-frame clip; 1920x1080:
+# 6146 tok/6-frame clip, vs ~2042/image at 1080p). The estimate ruler
+# therefore charges one IMAGE_TOKEN_ESTIMATE per pair of the part's
+# max_frames (the frames this harness actually encoded into the clip).
+VIDEO_TOKEN_ESTIMATE_PER_PAIR = IMAGE_TOKEN_ESTIMATE
 # Floor for the next-turn margin when no actual per-turn delta is known
 # yet: one framed turn (image + result text + reply) observed ~2-3K tokens.
 COMPACT_MARGIN_FLOOR = 4000
 _IMAGE_PART_TYPES = ("image_url", "image_path", "image")
+_VIDEO_PART_TYPES = ("video_url", "input_video", "video")
+# Media part types compaction strips/drops: images and (in --video-frames
+# mode) the composed video parts alike (video_path is the model-log form).
+_MEDIA_PART_TYPES = _IMAGE_PART_TYPES + _VIDEO_PART_TYPES + ("video_path",)
+
+
+def _video_frames_estimate(part: dict) -> int:
+    """Estimated tokens for one video part: one image-estimate per sampled
+    frame pair. ``max_frames`` lives on the part (or its video_url/input_video
+    holder); absent it, assume the Basalt minimum clip of 4 frames."""
+    holders = [part] + [part[k] for k in ("video_url", "input_video") if isinstance(part.get(k), dict)]
+    frames = 4
+    for holder in holders:
+        val = holder.get("max_frames")
+        if isinstance(val, (int, float)) and val > 0:
+            frames = int(val)
+            break
+    return max(1, -(-frames // 2)) * VIDEO_TOKEN_ESTIMATE_PER_PAIR
 
 
 def _estimate_tokens(messages: list[dict]) -> int:
@@ -167,7 +194,9 @@ def _estimate_tokens(messages: list[dict]) -> int:
                 if not isinstance(part, dict):
                     continue
                 ptype = part.get("type", "")
-                if ptype in ("image_url", "image_path", "image"):
+                if ptype in _VIDEO_PART_TYPES:
+                    total += _video_frames_estimate(part)
+                elif ptype in ("image_url", "image_path", "image"):
                     total += IMAGE_TOKEN_ESTIMATE
                 elif ptype == "text":
                     total += len(part.get("text", "")) // 4
@@ -196,7 +225,7 @@ def _task_text_message(messages: list[dict]) -> dict:
     if isinstance(task_msg.get("content"), list):
         task_msg["content"] = [
             p for p in task_msg["content"]
-            if not (isinstance(p, dict) and p.get("type") in ("image_url", "image_path", "image"))
+            if not (isinstance(p, dict) and p.get("type") in _MEDIA_PART_TYPES)
         ]
     return task_msg
 
@@ -237,7 +266,7 @@ def _strip_old_images(messages: list[dict], keep_turns: int) -> tuple[list[dict]
             continue
         kept = [
             p for p in content
-            if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES)
+            if not (isinstance(p, dict) and p.get("type") in _MEDIA_PART_TYPES)
         ]
         dropped += len(content) - len(kept)
         if not dropped and len(kept) == len(content):
@@ -250,12 +279,14 @@ def _strip_old_images(messages: list[dict], keep_turns: int) -> tuple[list[dict]
 
 
 def _image_part_count(messages: list[dict]) -> int:
+    # Media parts (images + video parts alike): the compaction segment's
+    # frame count, used only for tracing/summarizer accounting.
     return sum(
         1
         for m in messages
         if isinstance(m.get("content"), list)
         for p in m["content"]
-        if isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES
+        if isinstance(p, dict) and p.get("type") in _MEDIA_PART_TYPES
     )
 
 
@@ -402,6 +433,7 @@ def run(
     summarize: Callable[[list[dict]], str] | None = None,
     tools_mode: bool = False,
     batch_capture: bool = False,
+    video_frames: bool = False,
     answer_allowed: bool = False,
     prose_budget: int = 2,
     done_check: Callable[[str, list[Turn]], bool] | None = None,
@@ -512,6 +544,21 @@ def run(
     and appends the grid rules to the system prompt; captured frames and
     fingerprints are unchanged.
 
+    Video frames (VIDEO-FRAMES, ``video_frames=True``, off by default):
+    capture/fingerprint/breaker behavior is unchanged (per-action frames
+    are still captured and diffed exactly as usual); only the
+    MODEL-BOUND encoding changes - the turn's post-action frames are
+    composed into ONE ``video_url`` clip (ffmpeg, provider.video_part)
+    sent in a single user message after the turn's results, instead of
+    one image per action. The initial frame stays a single image. On
+    ffmpeg failure the turn falls back to the per-action image parts,
+    traced as ``video_frames_fallback``. Measured on Basalt Agent-Venus
+    a video costs ~one image per frame pair (~half of N images for
+    N>=4; a 1-2 frame clip costs ~one image) - see
+    docs/report-inputs/video-frames.md. Compaction's token estimate
+    charges video parts per frame pair (``_video_frames_estimate``) and
+    tier-1 pruning strips them like images.
+
     Trust rules (HI-09/HI-15; assumed MD-19/20/34/35 per the final report):
     a ``done`` claim is verified only when the caller-supplied ``done_check``
     (summary, turns) passes - otherwise it stops ``done_unverified`` with
@@ -591,6 +638,8 @@ def run(
         system_text = f"{system_text}\n{SHORT_COMMAND_RULES}\n"
     if batch_capture:
         system_text = f"{system_text}\n{BATCH_RULES}\n"
+    if video_frames:
+        system_text = f"{system_text}\n{VIDEO_FRAMES_RULES}\n"
     if grid_step is not None:
         system_text = f"{system_text}\n{grid_rules(grid_step)}\n"
     messages: list[dict] = [
@@ -668,6 +717,14 @@ def run(
         _s = time.monotonic_ns()
         try:
             return image_part(png, **kwargs)
+        finally:
+            _charge_observe(seg, _s)
+
+    def _timed_video_part(seg, pngs, **kwargs):
+        """video_part encode (ffmpeg): charged to observe_ms like image_part."""
+        _s = time.monotonic_ns()
+        try:
+            return video_part(pngs, **kwargs)
         finally:
             _charge_observe(seg, _s)
 
@@ -859,6 +916,7 @@ def run(
             "compact_threshold_tokens": compact_threshold_tokens,
             "context_tokens": context_tokens,
             "planned_max_tokens": planned_max_tokens,
+            "video_frames": video_frames,
         }
         if latency_header:
             for _k, _v in latency_header.items():
@@ -1055,6 +1113,7 @@ def run(
                 "short_commands": short_commands,
                 "screenshot_scale": screenshot_scale,
                 "grid_step": grid_step,
+                "video_frames": video_frames,
             }
         )
         if want_initial:
@@ -1349,7 +1408,27 @@ def run(
             ]
 
             def _append_history(pairs: list[tuple[str, Path | None]], feedback: str | None = None) -> None:
-                """Append maintainer history for this turn (text or tool mode)."""
+                """Append maintainer history for this turn (text or tool mode).
+
+                VIDEO-FRAMES: with ``video_frames`` on, the turn's captured
+                frames are composed into ONE video part sent after all the
+                turn's results (text-only result messages otherwise); the
+                captured frames themselves - and every breaker/fingerprint
+                check on them - are unchanged. ffmpeg failure falls back
+                to the historical per-action image parts, traced once."""
+                _turn_pngs = [png for _, png in pairs if png is not None]
+                _video = None
+                if video_frames and _turn_pngs:
+                    try:
+                        _video = _timed_video_part(
+                            seg, _turn_pngs, scale=screenshot_scale, grid_step=grid_step
+                        )
+                    except VideoEncodeError as exc:
+                        record({
+                            "turn": n, "kind": "video_frames_fallback",
+                            "frames": len(_turn_pngs), "detail": str(exc),
+                        })
+                        _video = None
                 if tool_mode and raw_tool_calls:
                     messages.append({"role": "assistant", "content": reply, "tool_calls": raw_tool_calls})
                     for idx, tc in enumerate(raw_tool_calls):
@@ -1362,11 +1441,16 @@ def run(
                             "tool_call_id": tc.get("id", ""),
                             "content": obs_text,
                         })
-                        if png is not None:
+                        if png is not None and _video is None:
                             messages.append({"role": "user", "content": [
                                 {"type": "text", "text": "This is what the screen looks like after the tool was executed."},
                                 _timed_image_part(seg, png, scale=screenshot_scale, grid_step=grid_step),
                             ]})
+                    if _video is not None:
+                        messages.append({"role": "user", "content": [
+                            {"type": "text", "text": "These are the screens after this turn's actions, as one video clip in order. This is what the screen looks like after the tools were executed."},
+                            _video,
+                        ]})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
                 elif capture is None:
@@ -1379,13 +1463,18 @@ def run(
                     messages.append({"role": "assistant", "content": reply})
                     for obs_text, png in pairs:
                         content: list[dict] = [{"type": "text", "text": f"Result:\n{obs_text}"}]
-                        if png is not None:
+                        if png is not None and _video is None:
                             content.append({
                                 "type": "text",
                                 "text": "This is what the screen looks like after the tool was executed.",
                             })
                             content.append(_timed_image_part(seg, png, scale=screenshot_scale, grid_step=grid_step))
                         messages.append({"role": "user", "content": content})
+                    if _video is not None:
+                        messages.append({"role": "user", "content": [
+                            {"type": "text", "text": "These are the screens after this turn's actions, as one video clip in order. This is what the screen looks like after the tools were executed."},
+                            _video,
+                        ]})
                     if feedback is not None:
                         messages.append({"role": "user", "content": feedback})
 

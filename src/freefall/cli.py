@@ -355,6 +355,7 @@ def _run(args: argparse.Namespace) -> int:
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             batch_capture=getattr(args, "batch_capture", False),
+            video_frames=getattr(args, "video_frames", False),
             # MD-35 (assumed): `run` is action-required by default; a Q&A
             # caller (describe-screen) declares --answer-allowed.
             answer_allowed=args.answer_allowed,
@@ -447,6 +448,7 @@ def _voice(args: argparse.Namespace) -> int:
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             batch_capture=getattr(args, "batch_capture", False),
+            video_frames=getattr(args, "video_frames", False),
             traversal_prompt=getattr(args, "traversal_prompt", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
@@ -582,6 +584,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             summarize=_summarizer(base_url, args.model, args.timeout, model_log, latency_sink=latency_sink, context_tokens=eval_context_tokens or None),
             context_tokens=eval_context_tokens,
             planned_max_tokens=args.max_tokens,
+            video_frames=getattr(args, "video_frames", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
             settle_quiet_s=getattr(args, "settle_quiet_s", None),
@@ -621,6 +624,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
+            video_frames=getattr(args, "video_frames", False),
             grid_step=_grid_step(args),
             latency_path=latency_path,
         )
@@ -681,6 +685,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
     p.add_argument("--batch-capture", action="store_true", help="multi-call turn: settle+capture ONCE after last ok action instead of per action (default OFF)")
+    p.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as ONE video clip (Basalt video_url) instead of one image per action; frames still captured per action for breakers/fingerprints, ffmpeg failure falls back to images (default OFF = single image after each action)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
     # REPEAT-EXP-2 combo (confirmation §12.3-12.4 + flip-check 2026-12-28):
     # cycle-memory + settle-until-stable are DEFAULT ON for run/voice;
@@ -733,6 +738,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--top-k", type=int, default=None, help="top_k; omitted unless set")
     eval_cmd.add_argument("--tools", action="store_true", help="JSON tool calling instead of text grammar (--live only; mock unaffected)")
     eval_cmd.add_argument("--batch-capture", action="store_true", help="batch-capture mode for live runs (default OFF)")
+    eval_cmd.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as one video clip instead of images (default OFF)")
     eval_cmd.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY on non-consecutive frame revisits (same flag/defaults as run/voice; --no-cycle-memory for combo-off)")
     eval_cmd.add_argument("--settle-until-stable-s", type=float, default=8.0, help="poll captures until sustained-stable, bounded by this many seconds (same defaults as run/voice; 0 disables)")
     eval_cmd.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
