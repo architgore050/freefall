@@ -1565,6 +1565,7 @@ def run(
 
             results: list[tuple[str, Path | None]] = []
             refused_done = False
+            _waits_this_turn: set = set()
             # BATCHPY: targets are ok non-say/done calls; batching applies
             # only with >1 target (single-call turns unchanged).
             _batch_targets = [i for i, c in enumerate(commands)
@@ -1574,6 +1575,19 @@ def run(
             _batch_pending = False
             for _ci, cmd in enumerate(commands):
                 _entry = seg["cmd_entries"][_ci] if _ci < len(seg.get("cmd_entries", [])) else None
+                if cmd.ok and cmd.verb == "wait" and cmd.args.get("seconds") in _waits_this_turn:
+                    # Duplicate-wait dedupe (2026-12-31 wait-loop diagnosis):
+                    # same-seconds waits repeated in ONE turn are a tool-head
+                    # artifact (reasoning planned one wait); skip re-sleeping.
+                    obs = (f"duplicate wait {cmd.args['seconds']:g}s skipped "
+                           "(already waited this turn; if the screen is still "
+                           "loading, wait again next turn)")
+                    turn.observations.append(obs)
+                    record({"turn": n, "kind": "observation", "text": obs})
+                    results.append((obs, None))
+                    continue
+                if cmd.ok and cmd.verb == "wait":
+                    _waits_this_turn.add(cmd.args.get("seconds"))
                 if cmd.ok and cmd.verb == "done":
                     # HI-09 mechanical check before the claim is executed or
                     # spoken: refuse once when an executed ERROR is still

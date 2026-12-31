@@ -19,7 +19,7 @@ Commands:
   type "text"    type text into the focused field
   press KEY      press a key or chord, e.g. press return, press ctrl+a
   open APP       open an application by name
-  wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use while a page/app loads
+  wait [SECONDS] idle SECONDS seconds (default 5, max 30) and look again - use only while a loading indicator (spinner, skeleton, progress bar) is visible in the latest frame; at most one wait per turn; if the frame is unchanged after a wait, act on what you see or report - never wait again
   say TEXT       tell the user something out loud
   done SUMMARY   finish: SUMMARY says what actually happened
   python CODE    run single-line CODE (semicolons ok) with computer.move(x,y), computer.click(x,y), computer.scroll(direction,ticks), computer.press(chord), computer.type(text), computer.wait(seconds), computer.open(name), computer.screen_size() on the 0-1000 grid; keep scripts short; use only for custom sequences the built-ins can't express

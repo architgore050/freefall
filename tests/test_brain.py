@@ -898,6 +898,17 @@ def _tool_call(call_id, name, arguments):
     }
 
 
+def test_duplicate_wait_same_turn_skipped(tmp_path: Path):
+    # Diagnosis 2026-12-31: tool head duplicated one planned wait ×5-7 in a
+    # single reply. Same-seconds waits repeated within one turn execute once.
+    seen, execute = recorder()
+    chat = scripted(['wait 5\nwait 5\nwait 3', 'done "ok"'])
+    result = brain.run("load page", chat, execute, max_turns=5, trace_path=tmp_path / "t.jsonl")
+    waits = [c for c in seen if c.verb == "wait"]
+    assert [c.args["seconds"] for c in waits] == [5, 3]
+    assert any("duplicate wait" in o for o in result.turns[0].observations)
+
+
 def test_tool_mode_flow_records_and_history_shape(tmp_path: Path):
     seen = []
 

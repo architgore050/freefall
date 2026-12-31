@@ -347,7 +347,7 @@ TOOL_SCHEMAS: list[dict] = [
         {"key": {"type": "string"}}, ["key"]),
     _fn("open", "Open an application by name.",
         {"name": {"type": "string"}}, ["name"]),
-    _fn("wait", "Idle for seconds (default 5, max 30) while a page/app loads, then look again.",
+    _fn("wait", "Idle for seconds (default 5, max 30) then look again. Use ONLY while a loading indicator (spinner/skeleton/progress) is visible in the latest frame; at most one wait per turn; if the frame is unchanged after a wait, act or report — never wait again.",
         {"seconds": {"type": "number"}}, []),
     _fn("say", "Tell the user something out loud.",
         {"text": {"type": "string"}}, ["text"]),
