@@ -397,17 +397,34 @@ def test_observation_appended_to_history():
     assert "press return recorded" in messages_seen[1][-1]
 
 
-def test_wait_turns_reset_the_identical_command_streak(tmp_path: Path):
-    # Repeated literal `wait` lines would trip no_progress without the reset.
+def test_wait_turns_reset_the_identical_command_streak(tmp_path: Path, monkeypatch):
+    # Updated for waitfix: the HI-01 wait reset now requires the frame after
+    # the wait to actually change. This fixture changes the frame on every
+    # capture (black <-> white, skeleton -> content), so repeated waits
+    # still reset the identical-command streak; unchanged-frame waits are
+    # covered by the tests below.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = iter(
+        [write_png(tmp_path / f"w{i}.png", color=(0, 0, 0) if i % 2 == 0 else (255, 255, 255)) for i in range(8)]
+    )
     seen, execute = recorder()
     replies = ["press return", "press return", "wait 5", "wait 5", "wait 5", "wait 5", 'done "loaded"']
     # done_check=True: integration with HI-09 trust semantics (default is unverified).
-    result = brain.run("load then finish", scripted(replies), execute, max_turns=10, trace_path=tmp_path / "t.jsonl", done_check=lambda s, t: True)
+    result = brain.run(
+        "load then finish", scripted(replies), execute, max_turns=10,
+        capture=lambda: next(frames), trace_path=tmp_path / "t.jsonl",
+        done_check=lambda s, t: True,
+    )
     assert result.done and result.stopped == "done"
     assert [c.verb for c in seen] == ["press", "press", "wait", "wait", "wait", "wait", "done"]
 
 
-def test_wait_turns_reset_the_unchanged_frame_streak(tmp_path: Path, monkeypatch):
+def test_waits_on_unchanged_frame_do_not_reset_unchanged_streak(tmp_path: Path, monkeypatch):
+    # Updated for waitfix (was test_wait_turns_reset_the_unchanged_frame_streak):
+    # the old unconditional HI-01 reset meant wait-looping on a static
+    # screen never tripped the breaker (live run 20261231T192952). The wait
+    # on the same frame now counts like the clicks before it, and the
+    # unchanged-frame streak it completes stops the run honestly.
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
 
     def capture():
@@ -423,7 +440,92 @@ def test_wait_turns_reset_the_unchanged_frame_streak(tmp_path: Path, monkeypatch
         max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
         done_check=lambda s, t: True,  # HI-09 integration: default done is unverified
     )
+    assert not result.done and result.stopped == "no_progress"
+    assert "unchanged screen" in result.summary
+    assert len(result.turns) == 3  # click, click, wait: the third unchanged turn stops it
+
+
+def test_repeated_waits_on_unchanged_frames_stop_no_progress(tmp_path: Path, monkeypatch):
+    # waitfix: repeated waits + framediff-identical frames (bytes differ,
+    # pixels don't) must stop within limit+1 waits via no_progress.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    taken = []
+
+    def capture():
+        png = tmp_path / f"f{len(taken)}.png"
+        write_png(png, pokes=[(len(taken) * 16, 0)])
+        taken.append(png)
+        return png
+
+    result = brain.run(
+        "loop", lambda m: "wait 5", lambda cmd: "executed",
+        max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+        initial_frame=False,  # baseline from turn 1, as in the unchanged-frame test above
+    )
+    assert not result.done and result.stopped == "no_progress"
+    assert "no progress" in result.summary
+    assert len(result.turns) <= 4  # no_progress_limit (3) + 1 waits at most
+    assert [t.commands[0].verb for t in result.turns] == ["wait"] * len(result.turns)
+
+
+def test_wait_on_changed_frame_resets_unchanged_streak(tmp_path: Path, monkeypatch):
+    # waitfix/HI-01 preserved: skeleton -> content after a wait resets the
+    # unchanged-frame streak the two preceding clicks built up.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = iter([
+        write_png(tmp_path / "skel0.png", color=(0, 0, 0)),
+        write_png(tmp_path / "skel1.png", color=(0, 0, 0), pokes=[(0, 0)]),
+        write_png(tmp_path / "skel2.png", color=(0, 0, 0), pokes=[(16, 0)]),
+        write_png(tmp_path / "content.png", color=(255, 255, 255)),
+        write_png(tmp_path / "content1.png", color=(255, 255, 255), pokes=[(0, 0)]),
+        write_png(tmp_path / "content2.png", color=(255, 255, 255), pokes=[(16, 0)]),
+    ])
+    replies = iter(["click 1 1", "click 2 2", "wait 5", "click 3 3", "click 4 4", 'done "loaded"'])
+    result = brain.run(
+        "loop", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=10, capture=lambda: next(frames), trace_path=tmp_path / "t.jsonl",
+        done_check=lambda s, t: True,
+    )
     assert result.done and result.stopped == "done"  # not no_progress
+
+
+def test_mixed_wait_scroll_on_changing_frames_progress(tmp_path: Path, monkeypatch):
+    # waitfix: wait/scroll mixes that visibly change the screen still run
+    # to budget - neither verb feeds the streaks while frames keep moving.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    frames = iter(
+        [write_png(tmp_path / f"m{i}.png", color=(0, 0, 0) if i % 2 == 0 else (255, 255, 255)) for i in range(8)]
+    )
+    replies = iter(["scroll down 3", "wait 5"] * 3)
+    result = brain.run(
+        "read the page", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=6, capture=lambda: next(frames), trace_path=tmp_path / "t.jsonl",
+        initial_frame=False,
+    )
+    assert result.stopped == "budget" and len(result.turns) == 6
+
+
+def test_mixed_wait_scroll_on_unchanged_frames_stop_no_progress(tmp_path: Path, monkeypatch):
+    # waitfix: alternating wait/scroll on a static screen resets neither
+    # streak - the unchanged-frame streak builds across both verbs and stops.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    taken = []
+
+    def capture():
+        png = tmp_path / f"f{len(taken)}.png"
+        write_png(png, pokes=[(len(taken) * 16, 0)])
+        taken.append(png)
+        return png
+
+    replies = iter(["scroll down 3", "wait 5"] * 5)
+    result = brain.run(
+        "read the page", lambda m: next(replies), lambda cmd: "executed",
+        max_turns=10, capture=capture, trace_path=tmp_path / "t.jsonl",
+        initial_frame=False,
+    )
+    assert not result.done and result.stopped == "no_progress"
+    assert "unchanged screen" in result.summary
+    assert len(result.turns) == 4  # baseline + 3 unchanged turns across scroll/wait/scroll/wait
 
 
 def test_dryrun_wait_records_without_sleeping(tmp_path: Path):

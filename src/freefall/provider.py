@@ -15,6 +15,7 @@ Pass a ``model_log`` (see :mod:`freefall.model_log`) to record every call.
 from __future__ import annotations
 
 import base64
+import http.client
 import inspect
 import json
 import subprocess
@@ -343,6 +344,14 @@ def _post(url: str, body: bytes, timeout_s: float) -> dict:
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:300]
         raise ProviderError(f"HTTP {exc.code} from {url}: {detail}") from exc
+    except (http.client.HTTPException, ConnectionResetError, BrokenPipeError) as exc:
+        # Connection-class failures (incl. RemoteDisconnected, raised raw
+        # while reading a dead server's reply - never wrapped in URLError):
+        # retryable like URLError/timeouts, so chat's one retry applies and
+        # cli's ProviderError handler exits gracefully instead of traceback.
+        raise ProviderError(
+            f"connection to {url} dropped ({type(exc).__name__}): {exc}", retryable=True
+        ) from exc
     except urllib.error.URLError as exc:
         raise ProviderError(f"cannot reach {url}: {exc.reason}", retryable=True) from exc
     except TimeoutError as exc:
