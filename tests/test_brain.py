@@ -1045,60 +1045,9 @@ def _checker_png(path: Path) -> Path:
     return path
 
 
-def test_settle_until_stable_skips_flat_loading_then_sends_content(tmp_path: Path, monkeypatch):
-    # Round-2 lever (a): solid (gradient ~0) polls look like a static skeleton:
-    # stable alone must NOT stop the poll; the checkerboard (content) must.
-    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
-    taken: list[Path] = []
-    seq = [lambda p: write_png(p, color=(0, 0, 0))] * 6 + [lambda p: _checker_png(p)] * 6
-
-    def capture():
-        png = tmp_path / f"f{len(taken)}.png"
-        seq[len(taken)](png)
-        taken.append(png)
-        return png
-
-    seen_msgs = []
-
-    def chat(messages):
-        seen_msgs.append([dict(m) for m in messages])
-        return "click 1 1" if len(seen_msgs) == 1 else 'done "ok"'
-
-    _, execute = recorder()
-    brain.run(
-        "t", chat, execute, max_turns=3, capture=capture, initial_frame=False,
-        settle_until_stable_s=10.0, settle_quiet_s=0.8, settle_min_gradient=4.5,
-        trace_path=tmp_path / "t.jsonl",
-    )
-    # Polls: solid captures kept polling past quiet (gradient gate), stopped
-    # only on the checkerboard; the SENT frame (trace) is the checkerboard.
-    trace = (tmp_path / "t.jsonl").read_text()
-    sent = [ln for ln in trace.splitlines() if '"kind": "frame"' in ln]
-    assert sent and taken[-1].name.split(".")[0] in sent[-1]
-    assert len(taken) >= 8  # >6 solids + at least 2 checker polls to prove stability
-
-
-def test_settle_until_stable_times_out_on_never_stable_screen(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
-    taken = []
-
-    def capture():
-        png = tmp_path / f"f{len(taken)}.png"
-        write_png(png, color=(0, 0, 0) if len(taken) % 2 else (255, 255, 255))
-        taken.append(png)
-        return png
-
-    replies = iter(["click 1 1", 'done "ok"'])
-    result = brain.run(
-        "t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
-        capture=capture, initial_frame=False,
-        settle_until_stable_s=2.0, settle_quiet_s=0.8,
-    )
-    assert result.done_claimed  # bounded wait still sends the last frame
-    assert len(taken) == 5  # 2.0s / 0.4s polls, then bound
-
-
-def test_settle_until_stable_off_keeps_single_capture(tmp_path: Path, monkeypatch):
+def test_fixed_settle_single_capture(tmp_path: Path, monkeypatch):
+    # Settle-until-stable removed (frame-matching.md): exactly one fixed
+    # settle sleep + one capture per action, whatever the screen does.
     slept = []
     monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
     captures = []
@@ -1111,6 +1060,28 @@ def test_settle_until_stable_off_keeps_single_capture(tmp_path: Path, monkeypatc
     brain.run("t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
               capture=capture, initial_frame=False)
     assert captures == [1] and slept == [0.5]  # historical behaviour untouched
+
+
+def test_fixed_settle_never_polls_changing_screen(tmp_path: Path, monkeypatch):
+    # Regression for the removal: a never-stable (video-like) screen must
+    # not be polled - one capture after the configured settle_s, done.
+    slept = []
+    monkeypatch.setattr(brain.time, "sleep", lambda s: slept.append(s))
+    taken = []
+
+    def capture():
+        png = tmp_path / f"f{len(taken)}.png"
+        write_png(png, color=(0, 0, 0) if len(taken) % 2 else (255, 255, 255))
+        taken.append(png)
+        return png
+
+    replies = iter(["click 1 1", 'done "ok"'])
+    result = brain.run(
+        "t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
+        capture=capture, initial_frame=False, settle_s=0.25,
+    )
+    assert result.done_claimed
+    assert len(taken) == 1 and slept == [0.25]
 
 
 def test_numbers_first_prompt_appends_rules_only_when_set(tmp_path: Path):
@@ -1127,66 +1098,6 @@ def test_numbers_first_prompt_appends_rules_only_when_set(tmp_path: Path):
               numbers_first_prompt=True)
     assert "Numbers-first rules" in systems[1] and "ALREADY visible" in systems[1]
     assert '"numbers_first_prompt": true' in (tmp_path / "t2.jsonl").read_text()
-
-
-def test_settle_poll_retries_transient_capture_failures(tmp_path: Path, monkeypatch):
-    # R2 screening: rapid settle polls stormed the VM screenshot endpoint
-    # (OSWorldCaptureError). Within the bound, failures retry, not kill.
-    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
-    calls = {"n": 0}
-
-    def capture():
-        calls["n"] += 1
-        if calls["n"] <= 2:
-            raise RuntimeError("screenshot endpoint down")
-        return write_png(tmp_path / f"f{calls['n']}.png")
-
-    replies = iter(["click 1 1", 'done "ok"'])
-    result = brain.run(
-        "t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
-        capture=capture, initial_frame=False,
-        settle_until_stable_s=5.0, settle_quiet_s=0.8,
-    )
-    assert result.done_claimed and calls["n"] >= 4  # 2 failures + stable pair
-
-
-def test_settle_polls_use_temp_paths_and_only_final_frame_persists(tmp_path: Path, monkeypatch):
-    # Poll hygiene (161420 f0002...f0037 spam): path-aware captures get
-    # TEMP paths for polls (deleted after), and exactly ONE persistent
-    # capture (path=None) for the settled frame.
-    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
-    poll_paths: list[Path] = []
-    final_paths: list[Path] = []
-
-    def capture(path=None):
-        if path is not None:
-            poll_paths.append(Path(path))
-            if len(poll_paths) <= 3:
-                return write_png(Path(path), color=(0, 0, 0))  # flat loading polls
-            return _checker_png(Path(path))
-        png = tmp_path / f"final-{len(final_paths)}.png"
-        final_paths.append(png)
-        return _checker_png(png)
-
-    seen_msgs = []
-
-    def chat(messages):
-        seen_msgs.append([dict(m) for m in messages])
-        return "click 1 1" if len(seen_msgs) == 1 else 'done "ok"'
-
-    _, execute = recorder()
-    brain.run(
-        "t", chat, execute, max_turns=3, capture=capture, initial_frame=False,
-        settle_until_stable_s=10.0, settle_quiet_s=0.8, settle_poll_s=0.4,
-        settle_min_gradient=4.5, trace_path=tmp_path / "t.jsonl",
-    )
-    assert len(poll_paths) >= 5  # solids + checker pair to prove stability
-    assert all(not p.exists() for p in poll_paths)  # every temp poll deleted
-    assert len(final_paths) == 1 and final_paths[0].exists()  # only settled frame persists
-    trace = (tmp_path / "t.jsonl").read_text()
-    frame_lines = [ln for ln in trace.splitlines() if '"kind": "frame"' in ln]
-    assert len(frame_lines) == 1 and final_paths[0].name in frame_lines[0]
-    assert all(p.name not in trace for p in poll_paths)  # no poll path in trace
 
 
 def test_cycle_block_refuses_action_after_threshold_revisits(tmp_path: Path, monkeypatch):
@@ -1361,7 +1272,7 @@ def test_latency_turn0_and_settle_capture_segments(tmp_path: Path, monkeypatch):
     brain.run(
         "t", lambda m: next(replies), lambda cmd: "ok", max_turns=3,
         trace_path=tmp_path / "t.jsonl", capture=lambda: next(it),
-        settle_until_stable_s=None, settle_s=0.01,
+        settle_s=0.01,
     )
     turns = [r for r in _lat_records(tmp_path / "t.latency.jsonl") if r["kind"] == "turn"]
     assert turns[0]["turn"] == 0 and turns[0]["capture_n"] == 1 and turns[0]["send_ns"] is None

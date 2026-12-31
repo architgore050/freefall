@@ -294,10 +294,6 @@ def run_task(
     tool_state: dict | None = None,
     summarize=None,
     cycle_memory: bool = True,
-    settle_until_stable_s: float | None = None,  # default OFF (fixed settle); opt-in only
-    settle_quiet_s: float | None = 1.6,
-    settle_min_gradient: float | None = 4.5,
-    settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
     video_frames: bool = False,
@@ -314,12 +310,11 @@ def run_task(
     provider.THINKING_MODES); it is recorded on every row so a run is never
     silently compared against a different thinking regime. Mock rows record
     it too (the scripted provider ignores it). The REPEAT-EXP-2 combo flags
-    (cycle-memory / settle-until-stable / numbers-first) pass through to
-    brain.run the same way cli run+voice pass them (defaults mirror the cli
-    product defaults: combo on at the tested settle params), and are recorded
-    per row for the same reason; note no current ablation enables per-action
-    frames, so cycle-memory and settle are inert here except in the header
-    trace - numbers-first is the flag that reaches the model.
+    (cycle-memory / numbers-first) pass through to brain.run the same way
+    cli run+voice pass them, and are recorded per row for the same reason;
+    note no current ablation enables per-action frames, so cycle-memory is
+    inert here except in the header trace - numbers-first is the flag that
+    reaches the model. (Settle-until-stable was removed; see brain.SETTLE_S.)
     """
     if thinking not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
@@ -364,10 +359,6 @@ def run_task(
             "batch_capture": batch_capture,
             "video_frames": video_frames,
             "cycle_memory": cycle_memory,
-            "settle_until_stable_s": settle_until_stable_s,
-            "settle_quiet_s": settle_quiet_s,
-            "settle_min_gradient": settle_min_gradient,
-            "settle_poll_s": settle_poll_s,
             "numbers_first_prompt": numbers_first_prompt,
             "stuck_rescue": stuck_rescue,
             "grid_step": grid_step,
@@ -392,10 +383,6 @@ def run_task(
                 answer_allowed=task.answer_allowed,
                 summarize=summarize,
                 cycle_memory=cycle_memory,
-                settle_until_stable_s=settle_until_stable_s,
-                settle_quiet_s=settle_quiet_s,
-                settle_min_gradient=settle_min_gradient,
-                settle_poll_s=settle_poll_s,
                 numbers_first_prompt=numbers_first_prompt,
                 batch_capture=batch_capture,
                 video_frames=video_frames,
@@ -452,10 +439,6 @@ def run_all(
     tool_state: dict | None = None,
     summarize=None,
     cycle_memory: bool = True,
-    settle_until_stable_s: float | None = None,  # default OFF (fixed settle); opt-in only
-    settle_quiet_s: float | None = 1.6,
-    settle_min_gradient: float | None = 4.5,
-    settle_poll_s: float | None = 0.9,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
     video_frames: bool = False,
@@ -484,10 +467,6 @@ def run_all(
                     tool_state=tool_state,
                     summarize=summarize,
                     cycle_memory=cycle_memory,
-                    settle_until_stable_s=settle_until_stable_s,
-                    settle_quiet_s=settle_quiet_s,
-                    settle_min_gradient=settle_min_gradient,
-                    settle_poll_s=settle_poll_s,
                     numbers_first_prompt=numbers_first_prompt,
                     batch_capture=batch_capture,
                     video_frames=video_frames,

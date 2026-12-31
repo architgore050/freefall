@@ -184,11 +184,10 @@ class _Session:
         self.computer = VmComputer(frames) if self.is_vm else HostComputer(frames)
 
         def capture(path: Path | None = None) -> Path:
-            # Path-aware (brain settle polls): an explicit path is a temp
-            # poll capture - written there, NOT persisted under
-            # runs/frames, NOT noted in the model-io log, no frame line.
-            # path=None is the persistent settled/initial frame, exactly
-            # as before.
+            # Path-aware capture API (Computer.capture): an explicit path
+            # writes there without persisting/noting; path=None (the brain's
+            # only call shape since settle-until-stable was removed) is the
+            # persistent post-settle/initial frame.
             if path is not None:
                 return self.computer.capture(Path(path))
             from . import observe
@@ -362,10 +361,6 @@ def _run(args: argparse.Namespace) -> int:
             traversal_prompt=getattr(args, "traversal_prompt", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
-            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
-            settle_quiet_s=getattr(args, "settle_quiet_s", None),
-            settle_min_gradient=getattr(args, "settle_min_gradient", None),
-            settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
             stuck_rescue=getattr(args, "stuck_rescue", False),
@@ -452,10 +447,6 @@ def _voice(args: argparse.Namespace) -> int:
             traversal_prompt=getattr(args, "traversal_prompt", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             settle_s=getattr(args, "settle_s", None),
-            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
-            settle_quiet_s=getattr(args, "settle_quiet_s", None),
-            settle_min_gradient=getattr(args, "settle_min_gradient", None),
-            settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             cycle_block_after=getattr(args, "cycle_block_after", 0),
             stuck_rescue=getattr(args, "stuck_rescue", False),
@@ -547,10 +538,6 @@ def _evalharness(args: argparse.Namespace) -> int:
             thinking=args.thinking,
             ablations=[a.name for a in ablations],
             cycle_memory=getattr(args, "cycle_memory", False),
-            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
-            settle_quiet_s=getattr(args, "settle_quiet_s", None),
-            settle_min_gradient=getattr(args, "settle_min_gradient", None),
-            settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
         )
@@ -561,8 +548,8 @@ def _evalharness(args: argparse.Namespace) -> int:
             counter = {"n": 0}
 
             def capture(path: Path | None = None) -> Path:
-                # Explicit path = brain settle-poll temp: not persisted
-                # under runs/frames, not noted; None = persistent frame.
+                # Explicit path writes without persisting/noting; None
+                # (the brain's call shape) = persistent frame.
                 if path is not None:
                     return observe.capture(Path(path))
                 counter["n"] += 1
@@ -586,10 +573,6 @@ def _evalharness(args: argparse.Namespace) -> int:
             planned_max_tokens=args.max_tokens,
             video_frames=getattr(args, "video_frames", False),
             cycle_memory=getattr(args, "cycle_memory", False),
-            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
-            settle_quiet_s=getattr(args, "settle_quiet_s", None),
-            settle_min_gradient=getattr(args, "settle_min_gradient", None),
-            settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
             grid_step=_grid_step(args),
@@ -618,10 +601,6 @@ def _evalharness(args: argparse.Namespace) -> int:
             if ab.needs_capture
             else None,
             cycle_memory=getattr(args, "cycle_memory", False),
-            settle_until_stable_s=getattr(args, "settle_until_stable_s", None),
-            settle_quiet_s=getattr(args, "settle_quiet_s", None),
-            settle_min_gradient=getattr(args, "settle_min_gradient", None),
-            settle_poll_s=getattr(args, "settle_poll_s", None),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
             video_frames=getattr(args, "video_frames", False),
@@ -688,19 +667,15 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as ONE video clip (Basalt video_url) instead of one image per action; frames still captured per action for breakers/fingerprints, ffmpeg failure falls back to images (default OFF = single image after each action)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
     # REPEAT-EXP-2 combo (confirmation §12.3-12.4 + flip-check 2026-12-28):
-    # cycle-memory + settle-until-stable are DEFAULT ON for run/voice;
-    # numbers-first reverted to opt-in by overfit-audit 2026-12-30 (fitted-
-    # to-bench, never isolated). Thinking stays OFF (combo-nothinking ==
-    # combo in the confirmation). Opt out with --no-cycle-memory /
-    # --settle-until-stable-s 0.
-    # (min ~2.7s of polling at the tested params, cap 8s; VM confirmation:
-    # median trial wall 123s -> 156s despite turns 23 -> 15).
+    # cycle-memory DEFAULT ON for run/voice; numbers-first reverted to
+    # opt-in by overfit-audit 2026-12-30 (fitted-to-bench, never isolated).
+    # Thinking stays OFF (combo-nothinking == combo in the confirmation).
+    # Opt out with --no-cycle-memory. Settle-until-stable was REMOVED
+    # (docs/report-inputs/frame-matching.md): no pixel-only rule separates
+    # ambient change from loading across scenarios; fixed settle-s plus
+    # the model's `wait` verb is the design.
     p.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (default on; --no-cycle-memory restores off)")
-    p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; only used when settle-until-stable is off)")
-    p.add_argument("--settle-until-stable-s", type=float, default=0.0, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (default 0 = OFF, fixed settle applies; set >0 only for known-static tasks)")
-    p.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6 = tested combo)")
-    p.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling; default 4.5 = tested combo)")
-    p.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9 = tested combo; 0.4 storms slow screenshot endpoints)")
+    p.add_argument("--settle-s", type=float, default=None, help="fixed post-action settle wait before capture in seconds (default 0.5 = SETTLE_S)")
     p.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (prefer already-visible numbers over opening every item; default OFF per overfit-audit 2026-12-30: fitted-to-bench, never isolated; --numbers-first-prompt opts in)")
     p.add_argument("--cycle-block-after", type=int, default=0, help="block an action key after it has produced this many revisits of the same state (0=off; requires --cycle-memory; REPEAT-EXP-2 Round-4 ablation)")
     p.add_argument("--stuck-rescue", action="store_true", help="instead of stopping at the no-progress breaker, reset the streaks up to 2x per run with an ERROR observation naming the repeated command (IMPROVE-A ablation; default off)")
@@ -740,10 +715,6 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--batch-capture", action="store_true", help="batch-capture mode for live runs (default OFF)")
     eval_cmd.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as one video clip instead of images (default OFF)")
     eval_cmd.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY on non-consecutive frame revisits (same flag/defaults as run/voice; --no-cycle-memory for combo-off)")
-    eval_cmd.add_argument("--settle-until-stable-s", type=float, default=0.0, help="poll captures until sustained-stable, bounded by this many seconds (default 0 = OFF, same as run/voice)")
-    eval_cmd.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
-    eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
-    eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
     eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (same flag/defaults as run/voice; default OFF per overfit-audit 2026-12-30)")
     eval_cmd.add_argument("--grid-overlay", action=argparse.BooleanOptionalAction, default=None, help="draw a labeled 100-unit 0-1000 coordinate grid onto screenshots sent to the model (same default rule as run/voice; --no-grid-overlay restores off)")
     eval_cmd.add_argument("--stuck-rescue", action="store_true", help="reset no-progress streaks up to 2x per run with an ERROR observation instead of stopping (IMPROVE-A ablation; default off)")

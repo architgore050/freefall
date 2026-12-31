@@ -5,9 +5,7 @@ from __future__ import annotations
 import hashlib
 import inspect
 import json
-import os
 import sys
-import tempfile
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -18,7 +16,6 @@ from .commands import VERBS, Command, command_from_tool_call, parse
 from .framediff import (
     FRAME_UNCHANGED_THRESHOLD,
     FrameFingerprint,
-    content_gradient,
     frame_change_fraction,
     frame_fingerprint,
 )
@@ -46,18 +43,14 @@ class Executor(Protocol):
 ChatFn = Callable[[list[dict]], str]
 
 # Wait after an executed command so the desktop applies it and repaints
-# before the post-action screenshot is taken. Kept constant in the HI-11
-# slice (assumed MD-24/25: no stable-poll or per-verb caps yet - deferred
-# until the slice proves insufficient, per the final HI report section 7);
+# before the post-action screenshot is taken. Fixed settle only: the
+# settle-until-stable poll was REMOVED (docs/report-inputs/frame-matching.md
+# - no pixel-only rule generalizes: a settled VM desktop (gradient 1.81)
+# is "flatter" than a loading skeleton (2.09), video defeats every quiet
+# rule, and slow-progress increments are sub-threshold per poll). Waiting
+# for loads is the model's `wait` verb, which can see the frame.
 # `say` skips the settle+capture entirely (screen-neutral).
 SETTLE_S = 0.5
-# REPEAT-EXP-2 Round 2 lever (a): with settle_until_stable_s set, the brain
-# polls captures every SETTLE_POLL_S until two consecutive polls are the same
-# state (framediff threshold) or the bound elapses, and sends only the final
-# frame - so transient loading waypoints (skeleton/spinner) never enter the
-# model's history as revisit-able states.
-SETTLE_POLL_S = 0.4
-SETTLE_QUIET_S = 1.6
 # IMPROVE-A stuck-rescue (default off): when the no-progress breaker would
 # stop the run, this many rescues per run instead reset the streaks and feed
 # back an ERROR observation ("you sent X three times; do the next step of
@@ -440,10 +433,6 @@ def run(
     traversal_prompt: bool = False,
     cycle_memory: bool = False,
     settle_s: float | None = None,
-    settle_until_stable_s: float | None = None,
-    settle_quiet_s: float | None = None,
-    settle_min_gradient: float | None = None,
-    settle_poll_s: float | None = None,
     numbers_first_prompt: bool = False,
     cycle_block_after: int = 0,
     stuck_rescue: bool = False,
@@ -587,14 +576,6 @@ def run(
         raise ValueError(f"prose_budget must be >= 0, got {prose_budget}")
     if settle_s is not None and settle_s < 0:
         raise ValueError(f"settle_s must be >= 0, got {settle_s}")
-    if settle_until_stable_s is not None and settle_until_stable_s < 0:
-        raise ValueError(f"settle_until_stable_s must be >= 0, got {settle_until_stable_s}")
-    if settle_quiet_s is not None and settle_quiet_s < 0:
-        raise ValueError(f"settle_quiet_s must be >= 0, got {settle_quiet_s}")
-    if settle_min_gradient is not None and settle_min_gradient < 0:
-        raise ValueError(f"settle_min_gradient must be >= 0, got {settle_min_gradient}")
-    if settle_poll_s is not None and settle_poll_s <= 0:
-        raise ValueError(f"settle_poll_s must be > 0, got {settle_poll_s}")
     if cycle_block_after < 0:
         raise ValueError(f"cycle_block_after must be >= 0, got {cycle_block_after}")
     if cycle_block_after and not cycle_memory:
@@ -728,11 +709,11 @@ def run(
         finally:
             _charge_observe(seg, _s)
 
-    def _timed_capture(seg, *, in_settle: bool = False, path: Path | None = None, use_path: bool = False):
+    def _timed_capture(seg, *, in_settle: bool = False):
         assert capture is not None
         _s = time.monotonic_ns()
         try:
-            return capture(path=path) if use_path else capture()
+            return capture()
         finally:
             if seg is not None:
                 _d = time.monotonic_ns() - _s
@@ -740,26 +721,6 @@ def run(
                 seg["capture_n"] += 1
                 if not in_settle:
                     seg["capture_excl_ns"] += _d
-
-    # Settle-poll hygiene (compaction-fix): poll captures go to temp paths
-    # and are deleted again; only the final settled frame persists (under
-    # runs/frames via the backend's own capture(path=None)). Poll temp
-    # files that had to stand in as the sent frame (persistent final
-    # capture failed) are deleted once history has encoded them.
-    _poll_fallback_cleanup: list[Path] = []
-
-    def _poll_temp_path() -> Path:
-        fd, name = tempfile.mkstemp(prefix="freefall-poll-", suffix=".png")
-        os.close(fd)
-        return Path(name)
-
-    def _delete_poll(path: Path | None) -> None:
-        if path is not None:
-            Path(path).unlink(missing_ok=True)
-
-    def _cleanup_poll_fallbacks() -> None:
-        while _poll_fallback_cleanup:
-            _delete_poll(_poll_fallback_cleanup.pop())
 
     def _timed_execute(seg, cmd: Command, entry: dict | None = None) -> str:
         """Brain-boundary execute timing (canonical tool_exec_<verb>_ms for
@@ -908,10 +869,6 @@ def run(
             "task_sha256": hashlib.sha256(task.encode()).hexdigest(),
             "n_ctx": context_tokens or None, "total_slots": None,
             "settle_s": SETTLE_S if settle_s is None else settle_s,
-            "settle_until_stable_s": settle_until_stable_s,
-            "settle_quiet_s": SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s,
-            "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
-            "settle_min_gradient": settle_min_gradient,
             "max_turns": max_turns, "max_wall_time_s": max_wall_time_s,
             "compact_threshold_tokens": compact_threshold_tokens,
             "context_tokens": context_tokens,
@@ -1043,20 +1000,6 @@ def run(
     except (TypeError, ValueError):
         chat_accepts_usage = False
         chat_accepts_timings = False
-    # Settle-poll hygiene: a capture callable that accepts ``path``
-    # (Computer.capture, cli session capture) can be given temp paths for
-    # polls; legacy no-arg captures keep the historical call shape.
-    capture_accepts_path = False
-    if capture is not None:
-        try:
-            _cap_params = inspect.signature(capture).parameters
-            capture_accepts_path = "path" in _cap_params or any(
-                p.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
-                for p in _cap_params.values()
-            )
-        except (TypeError, ValueError):
-            capture_accepts_path = False
-
     def spend_prose_turn(turn_n: int) -> bool:
         """Count one non-action turn; True when the prose budget is spent."""
         nonlocal prose_streak
@@ -1103,10 +1046,6 @@ def run(
                 "traversal_prompt": traversal_prompt,
                 "cycle_memory": cycle_memory,
                 "settle_s": SETTLE_S if settle_s is None else settle_s,
-                "settle_until_stable_s": settle_until_stable_s,
-                "settle_quiet_s": SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s,
-                "settle_min_gradient": settle_min_gradient,
-                "settle_poll_s": SETTLE_POLL_S if settle_poll_s is None else settle_poll_s,
                 "numbers_first_prompt": numbers_first_prompt,
                 "cycle_block_after": cycle_block_after,
                 "stuck_rescue": stuck_rescue,
@@ -1714,95 +1653,9 @@ def run(
                         _settle_start = time.monotonic_ns()
                         seg["settle_happened"] = True
                         seg["suppress"] += 1
-                        if settle_until_stable_s:
-                            # Poll until the screen is sustained-stable (quiet
-                            # window) and, when a gradient gate is set, looks like
-                            # content rather than a flat loading placeholder;
-                            # bounded by settle_until_stable_s. Only the final
-                            # frame is recorded/sent: loading waypoints are
-                            # captured as polls but never visited states. A static
-                            # skeleton is stable too - the quiet window must exceed
-                            # the load dwell and/or the gradient gate must reject
-                            # it (Round-2 post-mortem, measured gradients in
-                            # framediff.content_gradient).
-                            _quiet_needed = SETTLE_QUIET_S if settle_quiet_s is None else settle_quiet_s
-                            _poll = SETTLE_POLL_S if settle_poll_s is None else settle_poll_s
-                            _waited = 0.0
-                            _quiet = 0.0
-                            _last_fp = None
-                            _poll_keep: Path | None = None  # latest temp poll (fallback only)
-                            _poll_ok = False
-                            while _waited < settle_until_stable_s:
-                                _step = min(_poll, settle_until_stable_s - _waited)
-                                time.sleep(_step)
-                                _waited += _step
-                                _poll_path = _poll_temp_path() if capture_accepts_path else None
-                                try:
-                                    _poll_png = _timed_capture(
-                                        seg, in_settle=True, path=_poll_path, use_path=capture_accepts_path
-                                    )
-                                except Exception:
-                                    # Screenshot endpoints fail transiently under
-                                    # rapid polling (measured in R2 screening,
-                                    # OSWorldCaptureError storms): retry within
-                                    # the bound instead of killing the trial; if
-                                    # the bound expires first, png stays None and
-                                    # the turn simply sends no frame.
-                                    _delete_poll(_poll_path)
-                                    _quiet = 0.0
-                                    continue
-                                _fp = frame_fingerprint(_poll_png)
-                                _frac = (frame_change_fraction(_last_fp, _fp)
-                                         if _last_fp is not None and _fp is not None else None)
-                                if _frac is not None and _frac <= FRAME_UNCHANGED_THRESHOLD:
-                                    _quiet += _step
-                                else:
-                                    _quiet = 0.0
-                                _last_fp = _fp
-                                _settled = False
-                                if _quiet >= _quiet_needed:
-                                    if settle_min_gradient is None:
-                                        _settled = True
-                                    else:
-                                        _grad = content_gradient(_poll_png)
-                                        if _grad is None or _grad >= settle_min_gradient:
-                                            _settled = True
-                                if capture_accepts_path:
-                                    # Poll hygiene: temp polls are deleted as
-                                    # soon as their fingerprint is taken; the
-                                    # latest one survives only as fallback if
-                                    # the persistent final capture below fails.
-                                    _delete_poll(_poll_keep if _poll_keep != _poll_png else None)
-                                    _poll_keep = _poll_png
-                                    _poll_ok = True
-                                else:
-                                    png = _poll_png
-                                if _settled:
-                                    break
-                            if capture_accepts_path and _poll_ok:
-                                # ONE persistent final capture (backend chooses
-                                # runs/frames path + any capture noting); all
-                                # temp polls are then deleted.
-                                png = None
-                                for _attempt in range(2):
-                                    try:
-                                        png = _timed_capture(seg, in_settle=True, path=None, use_path=True)
-                                        break
-                                    except Exception:
-                                        png = None
-                                if png is not None:
-                                    _delete_poll(_poll_keep)
-                                else:
-                                    # Persistent capture failed twice: the
-                                    # latest temp poll stands in as the sent
-                                    # frame, deleted after history encodes it.
-                                    png = _poll_keep
-                                    if _poll_keep is not None:
-                                        _poll_fallback_cleanup.append(_poll_keep)
-                                _poll_keep = None
-                        else:
-                            time.sleep(SETTLE_S if settle_s is None else settle_s)
-                            png = _timed_capture(seg, in_settle=True)
+                        # Fixed settle (settle-until-stable removed; see SETTLE_S note).
+                        time.sleep(SETTLE_S if settle_s is None else settle_s)
+                        png = _timed_capture(seg, in_settle=True)
                         seg["suppress"] -= 1
                         seg["settle_ns"] += time.monotonic_ns() - _settle_start
                         if png is not None:
@@ -1920,7 +1773,6 @@ def run(
                         result.stopped = "no_progress"
                         result.summary = f"no progress: {reason}"
                         record({"turn": n, "kind": "stopped", "reason": "no_progress", "detail": result.summary})
-                        _cleanup_poll_fallbacks()  # frame reads are done; temp poll may go
                         _emit_turn(n, seg)
                         return result
                     warn = None
@@ -1993,7 +1845,6 @@ def run(
                     seen_frames.append((n, _fp, _digest))
 
             _timed_history(seg, _append_history, results)
-            _cleanup_poll_fallbacks()  # history encoded any temp-poll fallback frame
             _emit_turn(n, seg)
     except BaseException as exc:  # HI-20: terminal entry must name the failure
         error = exc
@@ -2005,7 +1856,6 @@ def run(
         elif result.stopped == "budget" and not result.summary:
             # Honest budget-end summary (surfaced by CLI, not trace-only).
             result.summary = f"turn budget {max_turns} exhausted without done"
-        _cleanup_poll_fallbacks()
         if trace:
             record(
                 {

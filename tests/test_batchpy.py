@@ -144,7 +144,7 @@ def test_evalharness_batch_capture_row_and_capture_count(tmp_path):
     ab = evalharness.Ablation("batch-frames", per_action_frames=True, batch_capture=True)
     task = next(t for t in evalharness.TASKS if t.id == "calc-2plus2")
     row = evalharness.run_task(task, evalharness.mock_chat_factory(task),
-                               ablation=ab, capture=capture, settle_until_stable_s=None)
+                               ablation=ab, capture=capture)
     assert row["batch_capture"] is True
     # Turn 1 sends 3 commands in one reply -> 1 batched frame; done turn -> 0.
     assert calls["n"] == 1
