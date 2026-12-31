@@ -294,7 +294,7 @@ def run_task(
     tool_state: dict | None = None,
     summarize=None,
     cycle_memory: bool = True,
-    settle_until_stable_s: float | None = 8.0,
+    settle_until_stable_s: float | None = None,  # default OFF (fixed settle); opt-in only
     settle_quiet_s: float | None = 1.6,
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,
@@ -452,7 +452,7 @@ def run_all(
     tool_state: dict | None = None,
     summarize=None,
     cycle_memory: bool = True,
-    settle_until_stable_s: float | None = 8.0,
+    settle_until_stable_s: float | None = None,  # default OFF (fixed settle); opt-in only
     settle_quiet_s: float | None = 1.6,
     settle_min_gradient: float | None = 4.5,
     settle_poll_s: float | None = 0.9,

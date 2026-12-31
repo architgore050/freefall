@@ -175,7 +175,7 @@ def test_combo_defaults_on_and_recorded_per_row():
     chat = evalharness.mock_chat_factory(task)
     row = evalharness.run_task(task, chat)
     assert row["cycle_memory"] is True and row["numbers_first_prompt"] is False
-    assert row["settle_until_stable_s"] == 8.0 and row["settle_quiet_s"] == 1.6
+    assert row["settle_until_stable_s"] is None and row["settle_quiet_s"] == 1.6
     assert row["settle_min_gradient"] == 4.5 and row["settle_poll_s"] == 0.9
     assert row["prompt_sha256"] == hashlib.sha256(
         SYSTEM.encode()
@@ -214,7 +214,7 @@ def test_cli_combo_defaults_on_for_run_voice_and_evalharness(monkeypatch):
     monkeypatch.setattr(cli, "_voice", fake_voice)
     monkeypatch.setattr(cli, "_evalharness", fake_eval)
     combo = dict(
-        cycle_memory=True, numbers_first_prompt=False, settle_until_stable_s=8.0,
+        cycle_memory=True, numbers_first_prompt=False, settle_until_stable_s=0.0,
         settle_quiet_s=1.6, settle_min_gradient=4.5, settle_poll_s=0.9,
     )
     assert cli.main(["run", "--text", "x"]) == 0

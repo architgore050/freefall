@@ -697,7 +697,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     # median trial wall 123s -> 156s despite turns 23 -> 15).
     p.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY when a post-action frame revisits a non-consecutive earlier screen (default on; --no-cycle-memory restores off)")
     p.add_argument("--settle-s", type=float, default=None, help="post-action settle wait before capture in seconds (default 0.5 = SETTLE_S; only used when settle-until-stable is off)")
-    p.add_argument("--settle-until-stable-s", type=float, default=8.0, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (default 8 = tested combo; 0 disables)")
+    p.add_argument("--settle-until-stable-s", type=float, default=0.0, help="poll captures until sustained-stable, bounded by this many seconds; only the settled frame is sent (default 0 = OFF, fixed settle applies; set >0 only for known-static tasks)")
     p.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6 = tested combo)")
     p.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (flat skeleton/spinner frames keep polling; default 4.5 = tested combo)")
     p.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9 = tested combo; 0.4 storms slow screenshot endpoints)")
@@ -740,7 +740,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--batch-capture", action="store_true", help="batch-capture mode for live runs (default OFF)")
     eval_cmd.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as one video clip instead of images (default OFF)")
     eval_cmd.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY on non-consecutive frame revisits (same flag/defaults as run/voice; --no-cycle-memory for combo-off)")
-    eval_cmd.add_argument("--settle-until-stable-s", type=float, default=8.0, help="poll captures until sustained-stable, bounded by this many seconds (same defaults as run/voice; 0 disables)")
+    eval_cmd.add_argument("--settle-until-stable-s", type=float, default=0.0, help="poll captures until sustained-stable, bounded by this many seconds (default 0 = OFF, same as run/voice)")
     eval_cmd.add_argument("--settle-quiet-s", type=float, default=1.6, help="required sustained-stable window in seconds for --settle-until-stable-s (default 1.6)")
     eval_cmd.add_argument("--settle-min-gradient", type=float, default=4.5, help="minimum content_gradient for a stable frame to count as settled content (default 4.5)")
     eval_cmd.add_argument("--settle-poll-s", type=float, default=0.9, help="poll interval seconds for --settle-until-stable-s (default 0.9)")
