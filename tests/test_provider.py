@@ -259,6 +259,85 @@ def test_sampling_params_sent_only_when_set(monkeypatch):
     assert bodies[-1]["temperature"] == 0.7 and bodies[-1]["top_p"] == 0.9 and bodies[-1]["top_k"] == 40
 
 
+def test_fit_cap_caps_max_tokens_and_notes_it(monkeypatch):
+    import json
+
+    bodies = []
+    notes = []
+
+    def fake_post(url, body, timeout_s):
+        bodies.append(json.loads(body))
+        return _raw("ok")
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+
+    class FakeLog:
+        def write(self, turn, payload, response, note=None):
+            notes.append(note)
+
+    # est: 200_000 chars / 4 = 50_000 + one image 2400 = 52_400;
+    # allowed = 57_344 - 52_400 - 1_024 = 3_920 (fits the 161420 shape:
+    # a 32,768 reply cap can never be sent against a near-full window).
+    messages = [
+        {"role": "user", "content": "x" * 200_000},
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]},
+    ]
+    timings = []
+    provider.chat(
+        "http://x/v1", "m", messages, max_tokens=32768, timeout_s=5,
+        model_log=FakeLog(), context_tokens=57344, on_timings=timings.append,
+    )
+    assert bodies[-1]["max_tokens"] == 3920
+    assert timings[-1]["fit_capped"] is True
+    assert timings[-1]["requested_max_tokens"] == 32768
+    assert timings[-1]["sent_max_tokens"] == 3920
+    assert timings[-1]["est_prompt_tokens"] == 52400
+    assert notes[-1] and "fit_cap" in notes[-1] and "32768->3920" in notes[-1].replace(" ", "")
+
+
+def test_fit_cap_noop_without_context_and_floors_at_256(monkeypatch):
+    import json
+
+    bodies = []
+
+    def fake_post(url, body, timeout_s):
+        bodies.append(json.loads(body))
+        return _raw("ok")
+
+    monkeypatch.setattr(provider, "_post", fake_post)
+    provider.chat("http://x/v1", "m", [{"role": "user", "content": "hi"}], max_tokens=32768, timeout_s=5)
+    assert bodies[-1]["max_tokens"] == 32768  # unknown ctx: never cap blind
+    sent, info = provider.cap_max_tokens_to_fit(32768, [{"role": "user", "content": "x" * 400_000}], 57344)
+    assert sent == 256 and info["fit_capped"] is True  # max(256, ...) floor
+
+
+def test_fetch_n_ctx_from_props(monkeypatch):
+    import io
+
+    seen_urls = []
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(url, timeout=None):
+        seen_urls.append(url)
+        return Resp(b'{"default_generation_settings": {"n_ctx": 57344}}')
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", fake_urlopen)
+    assert provider.fetch_n_ctx("http://127.0.0.1:8080/v1") == 57344
+    assert seen_urls[0] == "http://127.0.0.1:8080/props"  # /v1 stripped, root props
+
+    def dead_urlopen(url, timeout=None):
+        raise OSError("down")
+
+    monkeypatch.setattr(provider.urllib.request, "urlopen", dead_urlopen)
+    assert provider.fetch_n_ctx("http://127.0.0.1:9/v1") is None  # fallback flag path
+
+
 def test_cli_default_timeout_is_600s(tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("FREEFALL_MODEL_LOG_DIR", str(tmp_path / "model-io"))
