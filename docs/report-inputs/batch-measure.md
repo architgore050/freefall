@@ -25,7 +25,7 @@ attempt was blocked (host Screenshot portal outside a Desktop session;
 - Server: profile A identity verified before the run
   (`/v1/models` id == `…/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf`,
   the driver refuses otherwise) under lock
-  `~/projects/ai-stack/logs/.latency-measure.lock`. Server ctx 32768 for
+  `~/.local/share/agent-coordination/resources/gpu.lock`. Server ctx 32768 for
   this run; driver compaction budget matched (`context_tokens=32768`).
 - Metrics per trial: driver wall (incl. ~3–8 s navigation), turns,
   commands, brain captures (closure counter; navigation probes excluded),

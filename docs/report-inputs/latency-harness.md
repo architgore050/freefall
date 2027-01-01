@@ -49,7 +49,7 @@ wrapper + HTTP + server; do not read it as server time).
 
 ## Measurement protocol as-run (deviations labelled)
 
-Lock `~/projects/ai-stack/logs/.latency-measure.lock` acquired via
+Lock `~/.local/share/agent-coordination/resources/gpu.lock` acquired via
 `flock` (poll-retry; sibling latency-tool lane held it 12:44–12:50 and
 released). Runs (raw in `lat-har-raw/`):
 

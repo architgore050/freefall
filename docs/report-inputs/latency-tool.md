@@ -11,7 +11,7 @@ retried. All per-verb/capture numbers below are therefore **VM
 (OSWorld docker, controller HTTP), not host portal/D-Bus** — different
 measurements, never averaged with host (design §6). No model calls were
 made (scripted fake chat through `brain.run`); the
-`~/projects/ai-stack/logs/.latency-measure.lock` flock was nevertheless
+`~/.local/share/agent-coordination/resources/gpu.lock` flock was nevertheless
 held for every phase and released after each run.
 
 ## 1. Instrumentation (this lane's segment)

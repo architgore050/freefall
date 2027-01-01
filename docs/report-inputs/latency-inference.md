@@ -40,7 +40,7 @@ computed in the analysis below, not in provider code.
 
 ## Measurement protocol (as executed)
 
-- **Lock**: `~/projects/ai-stack/logs/.latency-measure.lock`. Acquired
+- **Lock**: `~/.local/share/agent-coordination/resources/gpu.lock`. Acquired
   12:40–13:35 contention with the other latency lanes rotating through it
   (tool-host → tool-vm → harness-live2). At 13:35 the harness-live2 lock
   was 42 min old (>30 min stale threshold), the slot idle, and profile A

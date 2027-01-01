@@ -9,7 +9,7 @@ Protocol: Basalt loop-port binary (`engines/src/basalt-loop-port/bin/basalt`), s
 pack (`~/models/skydive/qwen4-35b-a3b/Qwen4-35B-A3B-NVFP4.basalt`), serve config =
 `serve-looper.sh` (`--kv int8 --max-context 32768 --ple-io direct --vision dynamic
 --fit-max-tokens`, plus `--loop-adapter ckpt_best_alesha_v3.safetensors --loop-passes N`
-for N>1), under `logs/.latency-measure.lock` + coordination `gpu.lock`. Thinking cells:
+for N>1), under coordination `gpu.lock`. Thinking cells:
 off = `enable_thinking:false`, max_tokens 40; low/medium/xhigh = `reasoning_effort`
 via bench `--effort`, max_tokens 4096. **"medium" is not a distinct Basalt effort**:
 the Qwen4 dialect maps medium→high (`supported_efforts=[xhigh,high,low,none]`,
@@ -142,7 +142,7 @@ Profile A restored on :8080 via `engines/scripts/serve-llamacpp.sh` with
 `CTX=57344 SPEC=draft-mtp EXTRA_ARGS="--spec-draft-n-max 8 --cache-ram 2048"`
 (byte-identical cmdline to the pre-swap live A, pid 2258922, captured before kill);
 `/health` ok, `/v1/models` n_ctx=57344, 15,602 MiB VRAM. Locks
-(`logs/.latency-measure.lock` flock + coordination `gpu.lock`) released after restore.
+(coordination `gpu.lock`) released after restore.
 
 ## Artifacts
 

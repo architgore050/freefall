@@ -31,7 +31,7 @@ MLX bundles (default_t2 23.9 MB / default_t3 24.5 MB) also downloaded, not used 
   `tier_policy_test`, `adapter_builtin_test` pass (ctest). One pre-existing HEAD failure
   in adapter_builtin_test (docs kv row vs test map missing Muse Glimmer) fixed with a
   one-line map entry. `loop_kernels_parity` built, not run (GPU lane).
-- Serving (this lane, under `logs/.latency-measure.lock` + coordination gpu.lock):
+- Serving (this lane, under coordination `gpu.lock`):
   F pack (or Venus pack) NVFP4, `--kv int8 --max-context 32768 --ple-io direct
   --vision dynamic --fit-max-tokens` (= serve-F.sh/serve-G.sh config) plus
   `--loop-adapter ckpt_best_alesha_v3.safetensors --loop-passes 3`.

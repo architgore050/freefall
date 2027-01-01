@@ -11,7 +11,7 @@ Serving: Basalt v0.10.0 (`engines/gsalt/basalt-v0.10.0-linux-x64/bin/basalt serv
 `--fit-max-tokens` needed by vm_driver's `max_tokens=32768`).
 `/v1/models` id `Agent-Venus-35BA3B`, ctx 32768, images on, supported efforts
 `[xhigh, high, low, none]`, default `high`. VRAM 15,290–15,298 MiB loaded (fits 16,303).
-Served under `logs/.latency-measure.lock` throughout (see Incidents).
+Served under `gpu.lock` throughout (see Incidents).
 
 Protocols (identical to A/F cells unless noted):
 - ScreenSpot-v2 desktop 306, bench `quality --fewshot`: off = `enable_thinking:false`,
@@ -144,7 +144,7 @@ Venus fine-tune deltas on this axis are unmeasured).
 
 - Pack-ready signal 13:50 (conversion lane SETUP_LOG); orchestrator manual
   Basalt smoke passed (VRAM 15,298 MiB, vision + tool-call probes OK).
-- Latency lock initially held by IMPROVE-A-OSWORLD lane (13:18–14:03);
+- GPU lock initially held by IMPROVE-A-OSWORLD lane (13:18–14:03);
   waited, acquired ~14:04, served G, ran latency + ScreenSpot + hallu-off.
 - At 15:22:40 the QUANT-LOSS lane (waiting on the same lock) acquired it —
   this lane's flock holder had died — and its script cleared GPU serves,

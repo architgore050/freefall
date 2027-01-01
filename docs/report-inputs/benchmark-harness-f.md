@@ -284,7 +284,7 @@ failure replicates across an unrelated harness.
 
 ## 7. GPU handover
 
-Lock `logs/.latency-measure.lock` was stale on arrival (holder
+Lock `gpu.lock` was stale on arrival (holder
 pid 1501074 dead, file 96 min old, workload=repeat-f-basalt) and was taken
 over (`workload=bench-harness-f`), released at end of lane (file removed
 after A verification). Swap F->A after the F run: killed Basalt

@@ -203,7 +203,7 @@ segments (DryRun has no settle/capture; a refused command has no exec) are
  "computer":"host","live":true,"trace_path":"runs/20261228T024015.jsonl",
  "n_ctx":57344,"total_slots":1,"settle_s":0.5,"settle_until_stable_s":8.0,
  "settle_quiet_s":1.6,"settle_poll_s":0.9,"settle_min_gradient":4.5,
- "lock":"~/projects/ai-stack/logs/.latency-measure.lock (pid 12345, workload evalharness-baseline)"}
+ "lock":"~/.local/share/agent-coordination/resources/gpu.lock (pid 12345, workload evalharness-baseline)"}
 {"v":1,"kind":"turn","run_id":"20261228T024015","turn":3,"ts":"2026-12-28T02:40:31.456+05:30",
  "send_ns":18446744073709551615,"recv_ns":18446744073709552615,
  "idle_gap_ms":2610.44,"harness_queue_wait_ms":4.21,"compact_ms":null,
@@ -307,7 +307,7 @@ additive option; v1: swallow + stderr once). A missing latency file means
 ## 6. Measurement protocol
 
 **Lock (mandatory, shared single-slot server).**
-`~/projects/ai-stack/logs/.latency-measure.lock`, held for the whole
+`~/.local/share/agent-coordination/resources/gpu.lock`, held for the whole
 measurement run (acquire → … → release, `trap` on exit; `flock -n` or
 `fcntl.flock` — fail fast if held, never queue silently: a queued second
 client is precisely the contamination being measured). Holder records

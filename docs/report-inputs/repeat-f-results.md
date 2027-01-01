@@ -145,7 +145,7 @@ a larger-context serving measurement before re-litigating.
 
 ## GPU handover
 
-Latency lock (`logs/.latency-measure.lock`) was stale on arrival (holder pid
+GPU lock (`gpu.lock`) was stale on arrival (holder pid
 dead, file 43 min old, flock free) and was taken with a flock holder for the
 whole lane, released after A restore. A restored on :8080 via
 `engines/scripts/serve-llamacpp.sh` with `CTX=57344 SPEC=draft-mtp

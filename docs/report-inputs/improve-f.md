@@ -5,7 +5,7 @@ F context: best perception in matrix (POPE 94.3 / MMVP 84.0 thinking-on) but
 worst clicking (ScreenSpot strict fewshot: off 88.6%, on 73.9%) and worst
 cycling (repeat v2 82.3%). All F measurements below: Basalt served via
 `config/serve-F.sh` config + `--fit-max-tokens` (repeat driver sends
-max_tokens=32768), locked under `logs/.latency-measure.lock` for the lane.
+max_tokens=32768), locked under `gpu.lock` for the lane.
 
 ## Verdicts
 
@@ -144,7 +144,7 @@ keep medium. Unit-tested (`tests/test_improve_f.py`).
   Experiment script: `evals/improve_f_screenspot.py`.
 - Repeat screening batch: `evals/repeat-bench/results-f/20261230T124859/`
   (infra-invalidated, §3); model-io `logs/model-io/20261230T124859-repeatvm/`.
-- GPU: Basalt under latency lock for the lane (lock free on arrival,
+- GPU: Basalt under GPU lock for the lane (lock free on arrival,
   taken with flock holder, released after restore). A restored via
   `engines/scripts/serve-llamacpp.sh` CTX=57344, SPEC=draft-mtp,
   `--spec-draft-n-max 8 --cache-ram 2048`; first launch aborted racing

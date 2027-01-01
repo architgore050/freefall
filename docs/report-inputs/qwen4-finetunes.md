@@ -223,8 +223,9 @@ PY
 
 # 3) GPU smoke-serve — SKIPPED per GPU HOLD (user, 2026-12-28): user needs the GPU for another
 #    project; do NOT serve/smoke-test or run evals on this pack. When the user gives explicit GPU
-#    go-ahead (tracked in TODO.md), serve under the latency lock and restore profile A after:
-#      exec 9>~/projects/ai-stack/logs/.latency-measure.lock; flock -n 9 || exit 1
+#    go-ahead (tracked in TODO.md), serve under the coordination `gpu.lock`
+#    (hardware-coordination skill) and restore profile A after:
+#      mkdir ~/.local/share/agent-coordination/resources/gpu.lock && write owner.json  # atomic acquire; rm -rf the dir to release
 #      PACK=~/models/skydive/agent-venus-35ba3b-basalt/Agent-Venus-35BA3B-NVFP4.basalt \
 #        bash ~/projects/ai-stack/engines/gsalt/serve-qwen4.sh   # basalt serve <pack> --kv int8 --max-context 32768 --ple-io direct --vision dynamic --port 8080
 #      curl -s http://127.0.0.1:8080/v1/models

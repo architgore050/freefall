@@ -296,7 +296,7 @@ on a collect-task, not on scrolls.
 ## 8. Delta probe run by this audit (fewshot transfer discriminator)
 
 Smallest check that discriminates generalized format-teaching from
-benchmark-format fitting for §1, run under `logs/.latency-measure.lock`,
+benchmark-format fitting for §1, run under `gpu.lock`,
 inference-only against profile A as served (no desktop, no VM boot, server
 left running untouched):
 

@@ -11,7 +11,7 @@ that still fail are declared model-bound below, not re-nudged.
 
 GPU note (concurrency, recorded honestly): at lane start :8080 served
 profile A as briefed; during implementation a concurrent lane switched
-:8080 to profile F (Basalt) and held `logs/.latency-measure.lock` for its
+:8080 to profile F (Basalt) and held `gpu.lock` for its
 batch. The harness-eval and OSWorld screens below ran after that lane
 released and A was restored (CTX=57344, draft-mtp,
 `--spec-draft-n-max 8 --cache-ram 2048`; one A crash-restart under
@@ -144,7 +144,7 @@ sleeps ≥ requested and dispatches nothing.
 
 All screens profile A on :8080 (verified `/v1/models` Holo4-27B ctx
 57344 at each screen start), batches under
-`logs/.latency-measure.lock`. Raw: harness-eval JSONL in
+`gpu.lock`. Raw: harness-eval JSONL in
 `/tmp/opencode/improve-a-eval-{off,on}.jsonl` (model-io
 `20261230T130814/130828-evalharness`); OSWorld screen
 `/tmp/opencode/improve-a-osworld/20261230T131806/summary.json` +

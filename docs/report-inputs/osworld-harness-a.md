@@ -42,7 +42,7 @@ no desktop trials.
   (the script passes `EXTRA_ARGS` through, line 31):
   `MODEL=~/models/skydive/A-holo4-27b/Holo4-27B-MTP-Repacked.i1-IQ3_S.gguf MMPROJ=...mmproj-f16.gguf CTX=57344 SPEC=draft-mtp EXTRA_ARGS="--spec-draft-n-max 8 --cache-ram 2048"`
   — verified live: `/v1/models` id = A GGUF, `n_ctx=57344`, 15,600 MiB VRAM.
-  Lock `logs/.latency-measure.lock` held for the batch and released after;
+  Lock `gpu.lock` held for the batch and released after;
   A left running (see §GPU handover for the 10:41 incident).
 
 ## Results — 9/12 through our harness (native A: 0/12, native F: 2/12)
@@ -152,7 +152,7 @@ here, flagged so the stopped-mix isn't misread as 5 failures.
 
 ## GPU handover
 
-Lock `logs/.latency-measure.lock` taken at 10:21 IST; a sibling
+Lock `gpu.lock` taken at 10:21 IST; a sibling
 BATCH-MEASURE lane had just started profile A at CTX=32768 (10:20) and was
 mid-batch, so this lane waited for its batch to complete (10:40), then
 killed that server and started the instructed CTX=57344 config. At
