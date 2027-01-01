@@ -179,9 +179,10 @@ def test_brain_video_frames_off_by_default(tmp_path, monkeypatch):
     _seen, execute = recorder()
     seen_msgs, chat = scripted(['click 10 10\nclick 20 20', 'done "ok"'])
     brain.run("task", chat, execute, max_turns=5, capture=capture, initial_frame=False)
-    assert calls["n"] == 2
+    # Snapshot-per-turn default: one capture/image for the 2-action turn.
+    assert calls["n"] == 1
     hist = seen_msgs[1]
-    assert len(parts_of(hist, "image_url")) == 2  # single image per action, unchanged
+    assert len(parts_of(hist, "image_url")) == 1  # one image after the turn
     assert parts_of(hist, "video_url") == []
     assert "ONE short video clip" not in hist[0]["content"]
 

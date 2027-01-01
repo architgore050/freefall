@@ -9,7 +9,9 @@ Ablations change one block at a time and are reported separately:
 ``minimal-prompt`` (dev-side MINIMAL_PROMPT below — the product has ONE
 central prompt; this ablation exists only to measure prompt contribution),
 ``restricted-tools`` (commands.TOOLSETS["restricted"] - no click),
-``initial-frame`` (one captured frame attached to the task message).
+``initial-frame`` (one captured frame attached to the task message;
+with capture present the default post-action mode is one frame per
+turn - see ``Ablation.per_action_frames``).
 
 The executor is always DryRun: even --live records commands instead of
 touching the desktop, so the run is safe to repeat.
@@ -28,7 +30,7 @@ from . import brain
 from .commands import TOOLSETS, Command
 from .computer import OSWorldCaptureError, OSWorldExecutor, _norm_screen_size  # noqa: F401 - re-exported (moved to computer.py)
 from .dryrun import DryRun
-from .prompt import BATCH_RULES, NUMBER_FIRST_RULES, VIDEO_FRAMES_RULES, build_system, grid_rules
+from .prompt import NUMBER_FIRST_RULES, PER_TURN_RULES, VIDEO_FRAMES_RULES, build_system, grid_rules
 from .provider import THINKING_MODES
 
 # Dev-side ablation prompt ONLY (not a product variant): the tool ships ONE
@@ -160,9 +162,16 @@ class Ablation:
     name: str
     prompt_variant: str = "full"
     toolset: str = "full"
-    # HI-16: initial and per-action frames are independent switches. The
-    # historical `initial-frame` ablation secretly enabled both (one shared
-    # capture callable) - that confound is exactly what decoupling kills.
+    # HI-16 + snapshot-per-turn: `initial_frame` (frame with the task) is
+    # independent of the post-action mode, but `per_action_frames` now
+    # reads True=per-action / False=per-turn (one frame after each turn's
+    # last ok action) whenever a capture is passed to brain.run - it no
+    # longer means "no post-action frames at all". The historical
+    # `initial-frame` confound (one shared capture enabling post-action
+    # frames as a side effect) therefore persists in per-turn form:
+    # that ablation captures initial + one frame per turn. No capture is
+    # passed at all unless needs_capture, so baseline stays frameless.
+    # `batch_capture` is the deprecated per-turn alias (also gates capture).
     initial_frame: bool = False
     per_action_frames: bool = False
     batch_capture: bool = False
@@ -170,7 +179,7 @@ class Ablation:
 
     @property
     def needs_capture(self) -> bool:
-        return self.initial_frame or self.per_action_frames
+        return self.initial_frame or self.per_action_frames or self.batch_capture
 
 
 ABLATIONS: tuple[Ablation, ...] = (
@@ -194,8 +203,10 @@ class _RecordingExecutor:
 def run_osworld_task(task_text, chat, executor: OSWorldExecutor, *, max_turns=20, **brain_kwargs):
     """One OSWorld task through ``brain.run`` with the VM executor.
 
-    Live prompt, initial frame, and a fresh frame after every command —
-    the same observation wiring as a real ``--live`` run, against the VM.
+    Live prompt, initial frame, and (by default) one frame after each
+    turn's last action — pass ``per_action_frames=True`` for a fresh
+    frame after every command. Same observation wiring as a real
+    ``--live`` run, against the VM.
     Returns the ``brain.BrainResult``; scoring is the caller's job
     (``DesktopEnv.evaluate()``), never ``result.done`` alone.
     """
@@ -296,6 +307,7 @@ def run_task(
     cycle_memory: bool = True,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
+    per_action_frames: bool | None = None,
     video_frames: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
@@ -312,9 +324,9 @@ def run_task(
     it too (the scripted provider ignores it). The REPEAT-EXP-2 combo flags
     (cycle-memory / numbers-first) pass through to brain.run the same way
     cli run+voice pass them, and are recorded per row for the same reason;
-    note no current ablation enables per-action frames, so cycle-memory is
-    inert here except in the header trace - numbers-first is the flag that
-    reaches the model. (Settle-until-stable was removed; see brain.SETTLE_S.)
+    note a capturing ablation feeds cycle-memory the per-turn last frame
+    (or per-action frames when that opt-in is on). (Settle-until-stable
+    was removed; see brain.SETTLE_S.)
     """
     if thinking not in THINKING_MODES:
         raise ValueError(f"unknown thinking mode {thinking!r} (want one of {THINKING_MODES})")
@@ -328,11 +340,17 @@ def run_task(
         tool_state["allowed"] = TOOLSETS[ablation.toolset]
     batch_capture = bool(batch_capture or ablation.batch_capture)
     video_frames = bool(video_frames or ablation.video_frames)
+    _eff_per_action = ablation.per_action_frames if per_action_frames is None else bool(per_action_frames)
+    _needs_capture = ablation.initial_frame or _eff_per_action or ablation.batch_capture
+    _brain_capture = capture if _needs_capture else None
+    _eff_per_turn = _brain_capture is not None and not _eff_per_action and not video_frames
     # brain.run appends NUMBER_FIRST_RULES to whatever system_prompt it is
     # handed; the row sha must describe the prompt actually sent.
     effective_system = f"{system}\n{NUMBER_FIRST_RULES}\n" if numbers_first_prompt else system
-    if batch_capture:  # brain.run appends BATCH_RULES last (after numbers-first)
-        effective_system = f"{effective_system}\n{BATCH_RULES}\n"
+    # Mirror brain.run: PER_TURN_RULES (after numbers-first) when a
+    # per-turn capture will be sent or the deprecated alias is on.
+    if (batch_capture or _eff_per_turn) and not video_frames:
+        effective_system = f"{effective_system}\n{PER_TURN_RULES}\n"
     if video_frames:  # brain.run appends VIDEO_FRAMES_RULES after batch rules
         effective_system = f"{effective_system}\n{VIDEO_FRAMES_RULES}\n"
     if grid_step is not None:
@@ -353,7 +371,8 @@ def run_task(
             "prompt_sha256": hashlib.sha256(effective_system.encode()).hexdigest()[:12],
             "toolset": ablation.toolset,
             "initial_frame": ablation.initial_frame,
-            "per_action_frames": ablation.per_action_frames,
+            "per_action_frames": _eff_per_action,
+            "per_turn_frames": _eff_per_turn,
             "thinking": thinking,
             "tools": tool_state is not None,
             "batch_capture": batch_capture,
@@ -371,13 +390,14 @@ def run_task(
                 recording_chat,
                 executor.run,
                 max_turns=max_turns,
-                capture=capture if ablation.needs_capture else None,
+                capture=_brain_capture,
                 latency_path=latency_path,
                 latency_header=latency_header,
-                # Explicit booleans: False with capture present is the legal
-                # ablation (HI-16), not the library default-on.
+                # Explicit booleans: False with capture present now means
+                # per-turn (one frame per turn), True means per-action.
+                # No capture is passed unless _needs_capture (baseline).
                 initial_frame=ablation.initial_frame,
-                per_action_frames=ablation.per_action_frames,
+                per_action_frames=_eff_per_action,
                 system_prompt=system,
                 allowed_verbs=TOOLSETS[ablation.toolset],
                 answer_allowed=task.answer_allowed,
@@ -441,6 +461,7 @@ def run_all(
     cycle_memory: bool = True,
     numbers_first_prompt: bool = False,  # overfit-audit 2026-12-30: fitted-to-bench, opt-in
     batch_capture: bool = False,
+    per_action_frames: bool | None = None,
     video_frames: bool = False,
     grid_step: int | None = None,
     stuck_rescue: bool = False,
@@ -469,6 +490,7 @@ def run_all(
                     cycle_memory=cycle_memory,
                     numbers_first_prompt=numbers_first_prompt,
                     batch_capture=batch_capture,
+                    per_action_frames=per_action_frames,
                     video_frames=video_frames,
                     stuck_rescue=stuck_rescue,
                     grid_step=grid_step,

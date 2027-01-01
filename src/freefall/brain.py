@@ -20,8 +20,8 @@ from .framediff import (
     frame_fingerprint,
 )
 from .prompt import (
-    BATCH_RULES,
     NUMBER_FIRST_RULES,
+    PER_TURN_RULES,
     SHORT_COMMAND_RULES,
     TRAVERSAL_RULES,
     VIDEO_FRAMES_RULES,
@@ -49,7 +49,9 @@ ChatFn = Callable[[list[dict]], str]
 # is "flatter" than a loading skeleton (2.09), video defeats every quiet
 # rule, and slow-progress increments are sub-threshold per poll). Waiting
 # for loads is the model's `wait` verb, which can see the frame.
-# `say` skips the settle+capture entirely (screen-neutral).
+# `say` skips the settle+capture entirely (screen-neutral). Default
+# capture is ONE snapshot per turn (after the turn's last ok action,
+# settle once); per-action capture is opt-in (see run()).
 SETTLE_S = 0.5
 # IMPROVE-A stuck-rescue (default off): when the no-progress breaker would
 # stop the run, this many rescues per run instead reset the streaks and feed
@@ -442,10 +444,15 @@ def run(
 ) -> BrainResult:
     """Drive one task. ``chat(messages)`` returns the model reply text.
 
-    Frames (HI-16): ``initial_frame`` (one frame with the task) and
-    ``per_action_frames`` (one fresh frame after each executed command) are
-    independent switches. Each defaults to ``None`` = on whenever ``capture``
-    is passed; an explicit ``False`` is a legal ablation even with capture.
+    Frames (HI-16, snapshot-per-turn): ``initial_frame`` (one frame with
+    the task; ``None`` = on whenever ``capture`` is passed, explicit
+    ``False`` opts out) is independent of the post-action mode.
+    Post-action mode is ONE snapshot per turn by default: after the
+    turn's last ok non-say/done action, settle once and capture once
+    (``per_action_frames`` ``None``/``False``). ``per_action_frames=True``
+    is the opt-in that restores one fresh frame after each executed
+    command. ``batch_capture`` is a deprecated alias for the per-turn
+    default (accepted, no-op; per-action/video rules win over it).
     Without ``capture`` nothing is sent (the dry-run path). A blind-first-
     click guard applies in live mode only (MD-37): a ``click`` executed
     before any frame was sent is refused and a captured frame is sent back
@@ -537,8 +544,10 @@ def run(
     fingerprints are unchanged.
 
     Video frames (VIDEO-FRAMES, ``video_frames=True``, off by default):
-    capture/fingerprint/breaker behavior is unchanged (per-action frames
-    are still captured and diffed exactly as usual); only the
+    capture/fingerprint/breaker behavior is unchanged by the encoding
+    (frames are still captured per action internally and diffed exactly
+    as usual - video mode overrides the per-turn default for its
+    internal captures); only the
     MODEL-BOUND encoding changes - the turn's post-action frames are
     composed into ONE ``video_url`` clip (ffmpeg, provider.video_part)
     sent in a single user message after the turn's results, instead of
@@ -600,14 +609,23 @@ def run(
         raise ValueError(f"context_tokens must be >= 0, got {context_tokens}")
     if planned_max_tokens < 0:
         raise ValueError(f"planned_max_tokens must be >= 0, got {planned_max_tokens}")
-    # HI-16 None-sentinel resolution: None + capture => default-on; an
-    # explicit False stays legal as the ablation (never fail loudly on it).
+    # HI-16 None-sentinel for the initial frame: None + capture =>
+    # default-on; an explicit False stays legal as the ablation.
     want_initial = (capture is not None) if initial_frame is None else initial_frame
-    want_per_action = (capture is not None) if per_action_frames is None else per_action_frames
     if want_initial and capture is None:
         raise ValueError("initial_frame needs a capture function")
+    # Snapshot-per-turn resolution (single capture path):
+    #   per_action_frames None/False -> per-turn (one capture after the
+    #     turn's last ok non-say/done action, settle once);
+    #   per_action_frames True -> per-action (capture after every ok
+    #     non-say/done action);
+    #   video_frames True -> internal per-action captures for the clip.
+    # batch_capture is a deprecated alias for per-turn (no-op here).
+    want_per_action = bool(per_action_frames)
     if want_per_action and capture is None:
         raise ValueError("per_action_frames needs a capture function")
+    _capture_each_action = bool(video_frames or want_per_action)
+    want_per_turn = capture is not None and not _capture_each_action
     started = time.monotonic()
     system_text = (
         system_prompt
@@ -620,8 +638,8 @@ def run(
         system_text = f"{system_text}\n{NUMBER_FIRST_RULES}\n"
     if short_commands:
         system_text = f"{system_text}\n{SHORT_COMMAND_RULES}\n"
-    if batch_capture:
-        system_text = f"{system_text}\n{BATCH_RULES}\n"
+    if (batch_capture or want_per_turn) and not video_frames:
+        system_text = f"{system_text}\n{PER_TURN_RULES}\n"
     if video_frames:
         system_text = f"{system_text}\n{VIDEO_FRAMES_RULES}\n"
     if grid_step is not None:
@@ -894,6 +912,29 @@ def run(
                 if _s is not None:
                     _charge_observe(_seg, _s)
 
+    def _settle_and_capture(seg, turn_n: int, *, where: str | None = None):
+        """Fixed settle once, then capture once (the single post-action
+        capture path for per-turn, per-action and video-internal modes)."""
+        nonlocal sent_frame
+        assert capture is not None  # checked at resolution
+        _start = time.monotonic_ns()
+        seg["settle_happened"] = True
+        seg["suppress"] += 1
+        try:
+            # Fixed settle (settle-until-stable removed; see SETTLE_S note).
+            time.sleep(SETTLE_S if settle_s is None else settle_s)
+            png = _timed_capture(seg, in_settle=True)
+        finally:
+            seg["suppress"] -= 1
+            seg["settle_ns"] += time.monotonic_ns() - _start
+        if png is not None:
+            sent_frame = True
+            _entry = {"turn": turn_n, "kind": "frame", "path": str(png)}
+            if where:
+                _entry["where"] = where
+            record(_entry)
+        return png
+
     result = BrainResult(done=False, summary=None, turns=turns, stopped="budget")
     prev_cmd_key: tuple[str, ...] | None = None
     same_cmd_streak = 0
@@ -1040,6 +1081,9 @@ def run(
                 "capture": capture is not None,
                 "initial_frame": want_initial,
                 "per_action_frames": want_per_action,
+                "per_turn_frames": want_per_turn,
+                "capture_each_action": _capture_each_action and capture is not None,
+                "batch_capture": bool(batch_capture),
                 "context_tokens": context_tokens,
                 "planned_max_tokens": planned_max_tokens,
                 "compact_threshold_tokens": compact_threshold_tokens,
@@ -1505,13 +1549,15 @@ def run(
             results: list[tuple[str, Path | None]] = []
             refused_done = False
             _waits_this_turn: set = set()
-            # BATCHPY: targets are ok non-say/done calls; batching applies
-            # only with >1 target (single-call turns unchanged).
-            _batch_targets = [i for i, c in enumerate(commands)
-                              if c.ok and c.verb not in ("say", "done")]
-            _batch_last = _batch_targets[-1] if _batch_targets else -1
-            _batch_on = bool(batch_capture and want_per_action and len(_batch_targets) > 1)
-            _batch_pending = False
+            # Snapshot-per-turn: targets are ok non-say/done calls. Per-turn
+            # mode captures once at the last target (settle once); per-action
+            # and video-internal modes capture at every target. Single-call
+            # turns are therefore unchanged in every mode.
+            _capture_targets = [i for i, c in enumerate(commands)
+                                if c.ok and c.verb not in ("say", "done")]
+            _capture_last = _capture_targets[-1] if _capture_targets else -1
+            _pending_turn_png = False
+            _pending_result_idx: int | None = None
             for _ci, cmd in enumerate(commands):
                 _entry = seg["cmd_entries"][_ci] if _ci < len(seg.get("cmd_entries", [])) else None
                 if cmd.ok and cmd.verb == "wait" and cmd.args.get("seconds") in _waits_this_turn:
@@ -1554,17 +1600,12 @@ def run(
                                 "error": pending_error,
                             }
                         )
-                        _refused_png = None
-                        if _batch_on and _batch_pending:
-                            # MD-B1: batch's deferred frame rides the refusal
-                            # so the model retries looking at the post-batch screen.
-                            time.sleep(SETTLE_S if settle_s is None else settle_s)
-                            _refused_png = capture()
-                            sent_frame = True
-                            _batch_pending = False
-                            record({"turn": n, "kind": "frame", "path": str(_refused_png),
-                                    "where": "batch-deferred"})
-                        results.append((obs, _refused_png))
+                        # MD-B1: any deferred per-turn frame is flushed
+                        # after the loop (below) onto the last executed
+                        # result, so the model retries looking at the
+                        # post-action screen. An accepted done instead
+                        # returns in-loop with no post-done frame.
+                        results.append((obs, None))
                         refused_done = True
                         break
                     verified = bool(done_check(done_summary, turns)) if done_check else False
@@ -1662,24 +1703,30 @@ def run(
                     pending_error = pending_error_verb = None
                     actions_ok += 1
                 png = None
-                if want_per_action and cmd.ok and cmd.verb != "say":
-                    if _batch_on and _ci != _batch_last:
-                        _batch_pending = True  # deferred: capture once after the last target
+                if capture is not None and cmd.ok and cmd.verb not in ("say", "done"):
+                    if _capture_each_action or _ci == _capture_last:
+                        png = _settle_and_capture(seg, n)
+                        _pending_turn_png = False
+                        _pending_result_idx = None
                     else:
-                        assert capture is not None  # checked above
-                        _settle_start = time.monotonic_ns()
-                        seg["settle_happened"] = True
-                        seg["suppress"] += 1
-                        # Fixed settle (settle-until-stable removed; see SETTLE_S note).
-                        time.sleep(SETTLE_S if settle_s is None else settle_s)
-                        png = _timed_capture(seg, in_settle=True)
-                        seg["suppress"] -= 1
-                        seg["settle_ns"] += time.monotonic_ns() - _settle_start
-                        if png is not None:
-                            sent_frame = True
-                            record({"turn": n, "kind": "frame", "path": str(png)})
-                        _batch_pending = False
+                        # Per-turn deferral: capture once after the last
+                        # target (in-loop there, or the post-loop flush
+                        # if that target is refused/skipped).
+                        _pending_turn_png = True
+                        _pending_result_idx = len(results)
                 results.append((obs, png))
+
+            if _pending_turn_png and capture is not None and not _capture_each_action:
+                # Last static target was refused/skipped (alt+tab guard,
+                # cycle-block, duplicate wait, refused done break): the
+                # executed actions still get their one per-turn frame,
+                # attached to the last executed result. Breaker/cycle
+                # logic below consumes this same last frame per turn.
+                _flush_png = _settle_and_capture(seg, n, where="per-turn-deferred")
+                _pending_turn_png = False
+                if _flush_png is not None and _pending_result_idx is not None and _pending_result_idx < len(results):
+                    _obs_f, _ = results[_pending_result_idx]
+                    results[_pending_result_idx] = (_obs_f, _flush_png)
 
             if refused_done:
                 # Exempt a refused done from the identical-command streak
