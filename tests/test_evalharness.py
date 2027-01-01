@@ -394,7 +394,12 @@ def test_initial_frame_ablation_is_decoupled_from_per_action_frames(tmp_path: Pa
     )
     assert row["initial_frame"] is True and row["per_action_frames"] is False  # HI-16 row fields
     assert row["image_sent"] and row["verb_match"]
-    assert captures == [1]  # one initial frame; no per-action frames (decoupled)
+    # Snapshot-per-turn: per_action_frames=False means per-turn when
+    # capture is present, so this ablation captures the initial frame
+    # PLUS one frame after the click turn (done turn captures none).
+    # (Pre-HI-16 it captured per action as a side effect; HI-16 made it
+    # initial-only; snapshot-per-turn now makes it initial+per-turn.)
+    assert captures == [1, 1]
 
 
 def test_hi19_suffix_vocabulary_is_identical_across_executors(tmp_path):

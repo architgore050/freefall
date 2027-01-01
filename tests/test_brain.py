@@ -961,7 +961,7 @@ def test_tool_mode_text_reply_answers_when_allowed():
     assert result.stopped == "answer" and result.summary == "The answer is four."
 
 
-def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Path):
+def test_live_capture_attaches_one_frame_after_the_turn(tmp_path: Path):
     seen = []
 
     def chat(messages):
@@ -983,24 +983,27 @@ def test_live_capture_attaches_a_frame_after_each_executed_command(tmp_path: Pat
         max_turns=5,
         trace_path=tmp_path / "t.jsonl",
         capture=capture,
-        initial_frame=False,  # HI-16: this test counts per-action frames only
+        initial_frame=False,  # HI-16: this test counts post-action frames only
     )
     assert result.done_claimed and result.stopped == "done_unverified"
-    assert len(pngs) == 2
+    # Snapshot-per-turn default: one capture for the 2-action turn,
+    # attached to the LAST action's result (not per action).
+    assert len(pngs) == 1
     image_messages = [
         m for m in seen[1] if m["role"] == "user" and isinstance(m["content"], list)
+        and any(p.get("type") == "image_url" for p in m["content"] if isinstance(p, dict))
     ]
-    assert len(image_messages) == 2
+    assert len(image_messages) == 1
     first = image_messages[0]["content"]
     assert [part["type"] for part in first] == ["text", "text", "image_url"]
-    assert first[0]["text"] == "Result:\nexecuted click 10 20"
+    assert first[0]["text"] == "Result:\nexecuted click 30 40"
     assert first[1]["text"] == "This is what the screen looks like after the tool was executed."
     assert first[2]["image_url"]["url"].startswith("data:image/png;base64,")
     trace = (tmp_path / "t.jsonl").read_text()
     assert '"kind": "frame"' in trace
 
 
-def test_settle_wait_before_each_post_action_frame(tmp_path: Path, monkeypatch):
+def test_settle_once_before_the_per_turn_frame(tmp_path: Path, monkeypatch):
     events = []
     monkeypatch.setattr(brain.time, "sleep", lambda s: events.append(("sleep", s)))
 
@@ -1013,7 +1016,8 @@ def test_settle_wait_before_each_post_action_frame(tmp_path: Path, monkeypatch):
     replies = iter(["click 1 2\npress return", 'done "ok"'])
     brain.run("t", lambda m: next(replies), lambda cmd: "executed", max_turns=3,
               capture=capture, initial_frame=False)
-    assert events == [("sleep", 0.5), ("capture", None)] * 2
+    # Per-turn default: settle+capture ONCE after the turn's last action.
+    assert events == [("sleep", 0.5), ("capture", None)]
 
 
 def test_no_settle_without_capture(monkeypatch):
@@ -1300,7 +1304,7 @@ def test_initial_frame_defaults_on_with_capture_and_false_is_legal_ablation(tmp_
     assert seen[0][1]["content"] == "Task: describe"
 
 
-def test_per_action_frames_false_decouples_from_initial(tmp_path: Path, monkeypatch):
+def test_per_action_frames_false_means_per_turn_with_capture(tmp_path: Path, monkeypatch):
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
     captures = []
 
@@ -1318,8 +1322,41 @@ def test_per_action_frames_false_decouples_from_initial(tmp_path: Path, monkeypa
         done_check=lambda s, t: True,  # HI-09 integration
     )
     assert result.done
-    assert len(captures) == 1  # initial only; the click got no follow-up frame
+    # Snapshot-per-turn: per_action_frames=False no longer means "no
+    # post-action frames"; with capture present it means one frame per
+    # turn - initial frame + one per-turn frame after the click turn.
+    assert len(captures) == 2
     assert [c.verb for c in seen] == ["click", "done"]
+
+
+def test_breaker_uses_per_turn_frames_on_multi_call_turns(tmp_path: Path, monkeypatch):
+    # Snapshot-per-turn: the unchanged-frame breaker feeds on the LAST
+    # frame per turn (1 capture/turn), not per-action frames. Commands
+    # vary each turn (same-command streak stays reset); the captured
+    # frame never changes, so the frame streak alone must stop the run.
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    captures = []
+
+    def capture():
+        png = tmp_path / f"f{len(captures)}.png"
+        captures.append(png)
+        return write_png(png)  # identical frame every turn
+
+    replies = iter([
+        'click 1 1\ntype "a1"',
+        'click 2 2\ntype "a2"',
+        'click 3 3\ntype "a3"',
+        'click 4 4\ntype "a4"',
+        'click 5 5\ntype "a5"',
+    ])
+    _seen, execute = recorder()
+    result = brain.run(
+        "t", lambda m: next(replies), execute, max_turns=5,
+        capture=capture, initial_frame=False,
+    )
+    assert result.stopped == "no_progress"
+    assert "unchanged screen" in (result.summary or "")
+    assert len(captures) == 4  # one per turn; streak 0,1,2(warn),3(stop)
 
 
 def test_blind_first_click_guard_is_live_only(tmp_path: Path, monkeypatch):

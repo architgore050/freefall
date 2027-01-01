@@ -327,6 +327,8 @@ def _run(args: argparse.Namespace) -> int:
         observe=args.observe,
         trace=str(session.trace),
         short_commands=getattr(args, "short_commands", False),
+        per_action_frames=getattr(args, "per_action_frames", False),
+        batch_capture=getattr(args, "batch_capture", False),
         screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         **({"computer": "vm"} if session.is_vm else {}),
     )
@@ -353,6 +355,7 @@ def _run(args: argparse.Namespace) -> int:
             planned_max_tokens=args.max_tokens,
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
+            per_action_frames=True if getattr(args, "per_action_frames", False) else None,
             batch_capture=getattr(args, "batch_capture", False),
             video_frames=getattr(args, "video_frames", False),
             # MD-35 (assumed): `run` is action-required by default; a Q&A
@@ -420,6 +423,8 @@ def _voice(args: argparse.Namespace) -> int:
         observe=args.observe,
         trace=str(session.trace),
         short_commands=getattr(args, "short_commands", False),
+        per_action_frames=getattr(args, "per_action_frames", False),
+        batch_capture=getattr(args, "batch_capture", False),
         screenshot_scale=getattr(args, "screenshot_scale", 1.0),
         **({"computer": "vm"} if session.is_vm else {}),
     )
@@ -442,6 +447,7 @@ def _voice(args: argparse.Namespace) -> int:
             planned_max_tokens=args.max_tokens,
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
+            per_action_frames=True if getattr(args, "per_action_frames", False) else None,
             batch_capture=getattr(args, "batch_capture", False),
             video_frames=getattr(args, "video_frames", False),
             traversal_prompt=getattr(args, "traversal_prompt", False),
@@ -543,7 +549,7 @@ def _evalharness(args: argparse.Namespace) -> int:
         )
 
         def capture_factory(task, ablation):
-            if not ablation.needs_capture:
+            if not (ablation.needs_capture or getattr(args, "per_action_frames", False)):
                 return None
             counter = {"n": 0}
 
@@ -568,6 +574,7 @@ def _evalharness(args: argparse.Namespace) -> int:
             thinking=args.thinking,
             tool_state=tool_state if getattr(args, "tools", False) else None,
             batch_capture=getattr(args, "batch_capture", False),
+            per_action_frames=True if getattr(args, "per_action_frames", False) else None,
             summarize=_summarizer(base_url, args.model, args.timeout, model_log, latency_sink=latency_sink, context_tokens=eval_context_tokens or None),
             context_tokens=eval_context_tokens,
             planned_max_tokens=args.max_tokens,
@@ -598,11 +605,12 @@ def _evalharness(args: argparse.Namespace) -> int:
             max_turns=args.max_turns,
             thinking=args.thinking,
             capture_factory=lambda task, ab: evalharness.fake_capture(tmp / f"{task.id}.png")
-            if ab.needs_capture
+            if ab.needs_capture or getattr(args, "per_action_frames", False)
             else None,
             cycle_memory=getattr(args, "cycle_memory", False),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
             stuck_rescue=getattr(args, "stuck_rescue", False),
+            per_action_frames=True if getattr(args, "per_action_frames", False) else None,
             video_frames=getattr(args, "video_frames", False),
             grid_step=_grid_step(args),
             latency_path=latency_path,
@@ -663,8 +671,9 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--top-p", type=float, default=None, help="nucleus top_p; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--top-k", type=int, default=None, help="top_k; omitted from the wire unless set (REPEAT-EXP-2 ablation)")
     p.add_argument("--tools", action="store_true", help="use JSON tool calling instead of text command lines (experimental A/B; default: text grammar)")
-    p.add_argument("--batch-capture", action="store_true", help="multi-call turn: settle+capture ONCE after last ok action instead of per action (default OFF)")
-    p.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as ONE video clip (Basalt video_url) instead of one image per action; frames still captured per action for breakers/fingerprints, ffmpeg failure falls back to images (default OFF = single image after each action)")
+    p.add_argument("--per-action-frames", action="store_true", help="capture after every ok action instead of the default ONE frame after each turn (after the turn's last ok action, settle once)")
+    p.add_argument("--batch-capture", action="store_true", help="deprecated alias: default is now ONE frame after each turn; accepted as a no-op (per-action/video modes win)")
+    p.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as ONE video clip (Basalt video_url) instead of images; frames still captured per action internally for breakers/fingerprints, ffmpeg failure falls back to images (default OFF = one image after each turn)")
     p.add_argument("--traversal-prompt", action="store_true", help="append systematic-traversal / identical-screen rules to the system prompt (REPEAT-EXP-2 ablation)")
     # REPEAT-EXP-2 combo (confirmation §12.3-12.4 + flip-check 2026-12-28):
     # cycle-memory DEFAULT ON for run/voice; numbers-first reverted to
@@ -712,7 +721,8 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--top-p", type=float, default=None, help="top_p; omitted unless set")
     eval_cmd.add_argument("--top-k", type=int, default=None, help="top_k; omitted unless set")
     eval_cmd.add_argument("--tools", action="store_true", help="JSON tool calling instead of text grammar (--live only; mock unaffected)")
-    eval_cmd.add_argument("--batch-capture", action="store_true", help="batch-capture mode for live runs (default OFF)")
+    eval_cmd.add_argument("--per-action-frames", action="store_true", help="capture after every ok action instead of the default one frame per turn (overrides ablation per_action_frames)")
+    eval_cmd.add_argument("--batch-capture", action="store_true", help="deprecated alias: one frame per turn is now the default; accepted as a no-op")
     eval_cmd.add_argument("--video-frames", action="store_true", help="send each turn's post-action frames as one video clip instead of images (default OFF)")
     eval_cmd.add_argument("--cycle-memory", action=argparse.BooleanOptionalAction, default=True, help="feed back CYCLE MEMORY on non-consecutive frame revisits (same flag/defaults as run/voice; --no-cycle-memory for combo-off)")
     eval_cmd.add_argument("--numbers-first-prompt", action=argparse.BooleanOptionalAction, default=False, help="append numbers-first traversal rules (same flag/defaults as run/voice; default OFF per overfit-audit 2026-12-30)")

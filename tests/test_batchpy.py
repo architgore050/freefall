@@ -59,18 +59,30 @@ def test_batch_capture_multi_call_turn_captures_once_text(tmp_path, monkeypatch)
     result = brain.run("task", chat, execute, max_turns=5, capture=capture,
                        initial_frame=False, batch_capture=True)
     assert result.done_claimed
-    assert calls["n"] == 1  # one frame after the batch, not 3
+    assert calls["n"] == 1  # one frame after the turn, not 3 (deprecated alias)
     assert [c.verb for c in seen] == ["click", "type", "press", "done"]
 
 
-def test_batch_capture_off_captures_per_action_text(tmp_path, monkeypatch):
+def test_per_action_frames_opt_in_captures_per_action_text(tmp_path, monkeypatch):
     monkeypatch.setattr(brain.time, "sleep", lambda s: None)
     calls, capture = counting_capture(tmp_path)
     _seen, execute = recorder()
     _msgs, chat = scripted(['click 10 10\ntype "hi"\npress return', 'done "ok"'])
     brain.run("task", chat, execute, max_turns=5, capture=capture,
-              initial_frame=False, batch_capture=False)
+              initial_frame=False, per_action_frames=True)
     assert calls["n"] == 3
+
+
+def test_per_turn_default_captures_once_per_multi_call_turn(tmp_path, monkeypatch):
+    # Snapshot-per-turn: no batch/per-action flags -> one capture after
+    # the turn's last ok action (the old --batch-capture behaviour).
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    calls, capture = counting_capture(tmp_path)
+    _seen, execute = recorder()
+    _msgs, chat = scripted(['click 10 10\ntype "hi"\npress return', 'done "ok"'])
+    brain.run("task", chat, execute, max_turns=5, capture=capture,
+              initial_frame=False)
+    assert calls["n"] == 1
 
 
 def test_batch_capture_single_call_unchanged(tmp_path, monkeypatch):
@@ -129,24 +141,43 @@ def test_batch_capture_done_mid_batch_stops_and_skips_trailing(tmp_path, monkeyp
 
 
 def test_batch_rules_only_in_prompt_when_flag_on():
-    assert "one frame after the batch" in BATCH_RULES
+    assert "one frame after each turn" in BATCH_RULES
     seen_msgs, chat = scripted(['done "ok"'])
     _s, execute = recorder()
     brain.run("t", chat, execute, max_turns=1, batch_capture=False)
-    assert "one frame after the batch" not in seen_msgs[0][0]["content"]
+    assert "one frame after each turn" not in seen_msgs[0][0]["content"]
     seen_msgs, chat = scripted(['done "ok"'])
     brain.run("t", chat, execute, max_turns=1, batch_capture=True)
-    assert "one frame after the batch" in seen_msgs[0][0]["content"]
+    assert "one frame after each turn" in seen_msgs[0][0]["content"]
+
+
+def test_per_turn_rules_in_prompt_by_default_with_capture(tmp_path, monkeypatch):
+    monkeypatch.setattr(brain.time, "sleep", lambda s: None)
+    calls, capture = counting_capture(tmp_path)
+    _s, execute = recorder()
+    # Default (per-turn) with capture: the model is told it sees one
+    # frame after each turn.
+    seen_msgs, chat = scripted(['click 1 2', 'done "ok"'])
+    brain.run("t", chat, execute, max_turns=2, capture=capture, initial_frame=False)
+    assert "one frame after each turn" in seen_msgs[0][0]["content"]
+    # Per-action opt-in: no per-turn rules (a frame follows each action).
+    seen_msgs, chat = scripted(['click 1 2', 'done "ok"'])
+    brain.run("t", chat, execute, max_turns=2, capture=capture,
+              initial_frame=False, per_action_frames=True)
+    assert "one frame after each turn" not in seen_msgs[0][0]["content"]
 
 
 def test_evalharness_batch_capture_row_and_capture_count(tmp_path):
     calls, capture = counting_capture(tmp_path)
-    ab = evalharness.Ablation("batch-frames", per_action_frames=True, batch_capture=True)
+    # Deprecated alias: batch_capture gates capture and records the row;
+    # per_action_frames=False now means per-turn (one frame/turn).
+    ab = evalharness.Ablation("batch-frames", batch_capture=True)
     task = next(t for t in evalharness.TASKS if t.id == "calc-2plus2")
     row = evalharness.run_task(task, evalharness.mock_chat_factory(task),
                                ablation=ab, capture=capture)
     assert row["batch_capture"] is True
-    # Turn 1 sends 3 commands in one reply -> 1 batched frame; done turn -> 0.
+    assert row["per_turn_frames"] is True and row["per_action_frames"] is False
+    # Turn 1 sends 3 commands in one reply -> 1 per-turn frame; done -> 0.
     assert calls["n"] == 1
 
 

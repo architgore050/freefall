@@ -97,14 +97,19 @@ def task_message(task: str) -> str:
     return f"Task: {task}"
 
 
-# BATCHPY ablation (--batch-capture): appended only when batching is on.
-# Multi-call turns settle+capture ONCE after the last ok action instead of
-# per action; the model is told so it only batches feedback-free steps.
-BATCH_RULES = """\
-Batching rules:
-- Independent steps can be sent together in one turn (multiple tool calls /
-  multiple lines); you will see one frame after the batch — batch only steps
-  whose later ones don't depend on seeing intermediate screens."""
+# Snapshot-per-turn (default capture semantics): appended whenever a
+# per-turn capture will be sent (capture present, per-action frames off,
+# video-frames off) or the deprecated --batch-capture alias is passed.
+# Multi-call turns settle+capture ONCE after the turn's last ok action;
+# the model is told so it only batches feedback-free steps.
+PER_TURN_RULES = """\
+One frame per turn:
+- You will see one frame after each turn: after the turn's last action the
+  screen settles once and ONE frame is sent. You do NOT see intermediate
+  screens between actions sent in the same turn — batch only steps whose
+  later ones don't depend on seeing intermediate screens."""
+# Deprecated --batch-capture alias name (kept for existing imports/callers).
+BATCH_RULES = PER_TURN_RULES
 
 
 # VIDEO-FRAMES ablation (--video-frames, default OFF): appended only when

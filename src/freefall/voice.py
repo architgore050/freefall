@@ -268,6 +268,7 @@ def voice_loop(
     capture: Callable[[], Path] | None = None,
     # HI-16: None sentinel - brain.run defaults to on when capture present.
     initial_frame: bool | None = None,
+    per_action_frames: bool | None = None,
     live: bool = False,
     answer_allowed: bool = True,
     max_turns: int = 100,
@@ -356,6 +357,7 @@ def voice_loop(
                 grid_step=grid_step,
                 capture=capture,
                 initial_frame=initial_frame,
+                per_action_frames=per_action_frames,
                 live=live,
                 answer_allowed=answer_allowed,
             )
