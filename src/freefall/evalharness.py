@@ -303,6 +303,8 @@ def run_task(
     latency_header: dict | None = None,
     context_tokens: int = 57_344,
     planned_max_tokens: int = 0,
+    token_counter=None,
+    model: str = "",
 ) -> dict:
     """One task through brain.run with a DryRun executor; returns a JSONL row.
 
@@ -390,6 +392,8 @@ def run_task(
                 grid_step=grid_step,
                 context_tokens=context_tokens,
                 planned_max_tokens=planned_max_tokens,
+                token_counter=token_counter,
+                model=model,
             )
         except Exception as exc:  # a live provider/capture failure fails this row, not the run
             row.update(
@@ -448,6 +452,8 @@ def run_all(
     latency_header: dict | None = None,
     context_tokens: int = 57_344,
     planned_max_tokens: int = 0,
+    token_counter=None,
+    model: str = "",
 ) -> list[dict]:
     """Every ablation x every task. ``chat_factory(task)`` must return a fresh
     chat callable per run (a scripted reply iterator is single-use)."""
@@ -476,6 +482,8 @@ def run_all(
                     latency_header=latency_header,
                     context_tokens=context_tokens,
                     planned_max_tokens=planned_max_tokens,
+                    token_counter=token_counter,
+                    model=model,
                 )
             )
     return rows

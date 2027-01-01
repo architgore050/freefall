@@ -85,7 +85,7 @@ def _provider_latency_sink(path: Path):
     return sink
 
 
-def _summarizer(base_url: str, model: str, timeout_s: float, model_log, latency_sink=None, context_tokens: int | None = None):
+def _summarizer(base_url: str, model: str, timeout_s: float, model_log, latency_sink=None, context_tokens: int | None = None, token_counter=None):
     """The compaction summarizer handed to brain.run: ONE provider.chat call
     over the dropped segment - frames included, since the screen is the main
     information in computer use - thinking off, capped at ~2048 tokens, same
@@ -126,6 +126,13 @@ def _summarizer(base_url: str, model: str, timeout_s: float, model_log, latency_
             def on_timings(rec, _turn=-summary_calls["n"]):
                 latency_sink(rec, turn=_turn)
 
+        _kw = {}
+        _params = inspect.signature(provider.chat).parameters
+        if token_counter is not None and (
+            "prompt_token_counter" in _params
+            or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in _params.values())
+        ):
+            _kw["prompt_token_counter"] = token_counter
         return provider.chat(
             base_url,
             model,
@@ -137,6 +144,7 @@ def _summarizer(base_url: str, model: str, timeout_s: float, model_log, latency_
             thinking="off",
             on_timings=on_timings,
             context_tokens=context_tokens or None,
+            **_kw,
         )
 
     return summarize
@@ -154,15 +162,25 @@ class _Session:
         self.base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
         # Context budget (compaction-fix): explicit --context-tokens wins
         # (0 disables compaction/capping); unset (None) resolves ONCE per
-        # session from the server's /props n_ctx, falling back to 57344.
+        # session from the server (/props n_ctx, else /health max_context
+        # - the Basalt shape), falling back to 57344.
         _flag_ctx = getattr(args, "context_tokens", None)
         if _flag_ctx is None:
-            _fetched_ctx = provider.fetch_n_ctx(self.base_url)
+            _fetched_ctx, _ctx_source = provider.fetch_context_info(self.base_url)
             self.context_tokens = _fetched_ctx or 57_344
-            self.context_source = "server:/props" if _fetched_ctx else "fallback:57344"
+            self.context_source = _ctx_source or "fallback:57344"
         else:
             self.context_tokens = _flag_ctx
             self.context_source = "flag"
+        # Tokenizer-exact pre-send counter (one per session; endpoint
+        # probing is cached inside): server /tokenize over text parts +
+        # shared-config image charges. Brain trigger and provider
+        # fit-cap both read it; absence/failure degrades to the traced
+        # config-charged estimate.
+        self.token_counter = provider.PromptTokenCounter(
+            self.base_url, model=getattr(args, "model", "") or "",
+            timeout_s=min(float(getattr(args, "timeout", 600.0) or 600.0), 30.0),
+        )
         stamp = time.strftime("%Y%m%dT%H%M%S")
         self.trace = Path(args.trace) if args.trace else Path("runs") / f"{stamp}.jsonl"
         self.trace.parent.mkdir(parents=True, exist_ok=True)  # brain trace needs it; DryRun did this in dry mode
@@ -207,6 +225,9 @@ class _Session:
         _prov_accepts_ctx = "context_tokens" in _prov_params or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
         )
+        _prov_accepts_counter = "prompt_token_counter" in _prov_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
+        )
 
         def chat(messages: list[dict], on_usage=None, on_timings=None):
             calls["n"] += 1
@@ -218,6 +239,8 @@ class _Session:
             _kw = {"on_timings": _forward_timings} if _prov_accepts_timings else {}
             if _prov_accepts_ctx:
                 _kw["context_tokens"] = self.context_tokens or None
+            if _prov_accepts_counter:
+                _kw["prompt_token_counter"] = self.token_counter
             return provider.chat(
                 self.base_url,
                 args.model,
@@ -240,6 +263,7 @@ class _Session:
         self.summarize = _summarizer(
             self.base_url, args.model, args.timeout, self.model_log,
             latency_sink=self._latency_sink, context_tokens=self.context_tokens or None,
+            token_counter=self.token_counter,
         )
 
         self.desk = None
@@ -351,6 +375,8 @@ def _run(args: argparse.Namespace) -> int:
             compact_threshold_tokens=args.compact_threshold_tokens,
             context_tokens=session.context_tokens,
             planned_max_tokens=args.max_tokens,
+            token_counter=session.token_counter.count,
+            model=args.model,
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             batch_capture=getattr(args, "batch_capture", False),
@@ -440,6 +466,8 @@ def _voice(args: argparse.Namespace) -> int:
             compact_threshold_tokens=args.compact_threshold_tokens,
             context_tokens=session.context_tokens,
             planned_max_tokens=args.max_tokens,
+            token_counter=session.token_counter.count,
+            model=args.model,
             summarize=session.summarize,
             tools_mode=getattr(args, "tools", False),
             batch_capture=getattr(args, "batch_capture", False),
@@ -475,12 +503,16 @@ def _evalharness(args: argparse.Namespace) -> int:
         base_url = args.base_url or os.environ.get("FREEFALL_BASE_URL") or DEFAULT_BASE_URL
         _flag_ctx = getattr(args, "context_tokens", None)
         if _flag_ctx is None:
-            _fetched_ctx = provider.fetch_n_ctx(base_url)
+            _fetched_ctx, _ctx_source = provider.fetch_context_info(base_url)
             eval_context_tokens = _fetched_ctx or 57_344
-            eval_context_source = "server:/props" if _fetched_ctx else "fallback:57344"
+            eval_context_source = _ctx_source or "fallback:57344"
         else:
             eval_context_tokens = _flag_ctx
             eval_context_source = "flag"
+        eval_token_counter = provider.PromptTokenCounter(
+            base_url, model=args.model or "",
+            timeout_s=min(float(args.timeout or 600.0), 30.0),
+        )
         stamp = time.strftime("%Y%m%dT%H%M%S")
         if latency_path is None:
             latency_path = Path("runs") / f"{stamp}-evalharness.latency.jsonl"
@@ -499,6 +531,9 @@ def _evalharness(args: argparse.Namespace) -> int:
         _prov_accepts_ctx = "context_tokens" in _prov_params or any(
             p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
         )
+        _prov_accepts_counter = "prompt_token_counter" in _prov_params or any(
+            p.kind is inspect.Parameter.VAR_KEYWORD for p in _prov_params.values()
+        )
 
         def chat(messages: list[dict], on_usage=None, on_timings=None):
             calls["n"] += 1
@@ -510,6 +545,8 @@ def _evalharness(args: argparse.Namespace) -> int:
             _kw = {"on_timings": _forward_timings} if _prov_accepts_timings else {}
             if _prov_accepts_ctx:
                 _kw["context_tokens"] = eval_context_tokens or None
+            if _prov_accepts_counter:
+                _kw["prompt_token_counter"] = eval_token_counter
             return provider.chat(
                 base_url,
                 args.model,
@@ -568,9 +605,11 @@ def _evalharness(args: argparse.Namespace) -> int:
             thinking=args.thinking,
             tool_state=tool_state if getattr(args, "tools", False) else None,
             batch_capture=getattr(args, "batch_capture", False),
-            summarize=_summarizer(base_url, args.model, args.timeout, model_log, latency_sink=latency_sink, context_tokens=eval_context_tokens or None),
+            summarize=_summarizer(base_url, args.model, args.timeout, model_log, latency_sink=latency_sink, context_tokens=eval_context_tokens or None, token_counter=eval_token_counter),
             context_tokens=eval_context_tokens,
             planned_max_tokens=args.max_tokens,
+            token_counter=eval_token_counter.count,
+            model=args.model,
             video_frames=getattr(args, "video_frames", False),
             cycle_memory=getattr(args, "cycle_memory", False),
             numbers_first_prompt=getattr(args, "numbers_first_prompt", False),
@@ -651,7 +690,7 @@ def _session_flags(p: argparse.ArgumentParser) -> None:
     p.add_argument("--max-turns", type=int, default=500, help="turn budget per task (default 500)")
     p.add_argument("--max-wall-time", type=float, default=3600.0, help="wall-clock cap per task in seconds, 0 disables (default 3600)")
     p.add_argument("--compact-threshold-tokens", type=int, default=40000, help="compact history when the server-reported prompt_tokens reach this (estimated tokens only as fallback when no usage is reported), 0 disables (default 40000)")
-    p.add_argument("--context-tokens", type=int, default=None, help="hard server context budget in tokens; unset (default) resolves once per session from server /props n_ctx, fallback 57344; explicit value wins, 0 disables compaction; compaction/headroom checks use last prompt_tokens + planned --max-tokens + margin vs this budget")
+    p.add_argument("--context-tokens", type=int, default=None, help="hard server context budget in tokens; unset (default) resolves once per session from server /props n_ctx else /health max_context, fallback 57344; explicit value wins, 0 disables compaction; compaction/headroom checks use the exact pre-send tokenize count (else last prompt_tokens) + planned --max-tokens + margin vs this budget")
     p.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
     p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     p.add_argument("--trace", help="trace JSONL path (default runs/<timestamp>.jsonl)")
@@ -705,7 +744,7 @@ def main(argv: list[str] | None = None) -> int:
     eval_cmd.add_argument("--model", default=DEFAULT_MODEL, help=f"model id (default {DEFAULT_MODEL})")
     eval_cmd.add_argument("--max-turns", type=int, default=5, help="turn budget per task (default 5; eval protocol, not the product budget)")
     eval_cmd.add_argument("--max-tokens", type=int, default=32768, help="per-reply token cap (default 32768)")
-    eval_cmd.add_argument("--context-tokens", type=int, default=None, help="server context budget; unset (--live) resolves from /props n_ctx once, fallback 57344; 0 disables compaction (live only)")
+    eval_cmd.add_argument("--context-tokens", type=int, default=None, help="server context budget; unset (--live) resolves from /props n_ctx else /health max_context once, fallback 57344; 0 disables compaction (live only)")
     eval_cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help=f"seconds per model call (default {DEFAULT_TIMEOUT_S:.0f})")
     eval_cmd.add_argument("--thinking", choices=provider.THINKING_MODES, default="off", help="thinking mode sent with every call and recorded per row (default off; on=xhigh)")
     eval_cmd.add_argument("--temperature", type=float, default=0.2, help="sampling temperature (default 0.2)")
