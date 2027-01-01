@@ -29,7 +29,7 @@ from .prompt import (
     grid_rules,
     task_message,
 )
-from .provider import VideoEncodeError, image_part, video_part
+from .provider import VideoEncodeError, image_part, image_token_charge, video_part
 
 
 @runtime_checkable
@@ -145,14 +145,20 @@ def _acknowledges_error(summary: str, verb: str | None) -> bool:
 # only as a fallback for chat functions that report no usage (tests, mocks)
 # and as the scaling ruler for predicting post-compaction size.
 
+# LEGACY constant (pre-tokenizer-exact): the old flat 1200/image estimate
+# undercounted real charges ~2-3x and caused the 161420 death; kept only
+# as the name older tests/docs reference. Live estimates charge images
+# from the shared config (provider.image_token_charge: profile+size
+# aware, ~/projects/ai-stack/config/inference-tokens.yaml).
 IMAGE_TOKEN_ESTIMATE = 1200
 # VIDEO-FRAMES (--video-frames, measured 2026-12-31 on Basalt Agent-Venus,
 # docs/report-inputs/video-frames.md): the server samples 2 fps and reads
 # each PAIR of sampled frames as one picture, so a video part costs about
 # one image per frame pair (640x360: 686 tok/6-frame clip; 1920x1080:
 # 6146 tok/6-frame clip, vs ~2042/image at 1080p). The estimate ruler
-# therefore charges one IMAGE_TOKEN_ESTIMATE per pair of the part's
-# max_frames (the frames this harness actually encoded into the clip).
+# therefore charges one image charge per pair of the part's max_frames
+# (the frames this harness actually encoded into the clip), resolved
+# through the same shared config as still images.
 VIDEO_TOKEN_ESTIMATE_PER_PAIR = IMAGE_TOKEN_ESTIMATE
 # Floor for the next-turn margin when no actual per-turn delta is known
 # yet: one framed turn (image + result text + reply) observed ~2-3K tokens.
@@ -164,10 +170,12 @@ _VIDEO_PART_TYPES = ("video_url", "input_video", "video")
 _MEDIA_PART_TYPES = _IMAGE_PART_TYPES + _VIDEO_PART_TYPES + ("video_path",)
 
 
-def _video_frames_estimate(part: dict) -> int:
-    """Estimated tokens for one video part: one image-estimate per sampled
-    frame pair. ``max_frames`` lives on the part (or its video_url/input_video
-    holder); absent it, assume the Basalt minimum clip of 4 frames."""
+def _video_frames_estimate(part: dict, *, model: str = "", config=None,
+                           image_tokens_per_frame: int | None = None) -> int:
+    """Estimated tokens for one video part: one (config-charged) image per
+    sampled frame pair. ``max_frames`` lives on the part (or its
+    video_url/input_video holder); absent it, assume the Basalt minimum
+    clip of 4 frames."""
     holders = [part] + [part[k] for k in ("video_url", "input_video") if isinstance(part.get(k), dict)]
     frames = 4
     for holder in holders:
@@ -175,10 +183,19 @@ def _video_frames_estimate(part: dict) -> int:
         if isinstance(val, (int, float)) and val > 0:
             frames = int(val)
             break
-    return max(1, -(-frames // 2)) * VIDEO_TOKEN_ESTIMATE_PER_PAIR
+    per_pair = image_token_charge(
+        {"type": "image_url"}, model=model, config=config,
+        override=image_tokens_per_frame,
+    )
+    return max(1, -(-frames // 2)) * per_pair
 
 
-def _estimate_tokens(messages: list[dict]) -> int:
+def _estimate_tokens(messages: list[dict], *, model: str = "", config=None,
+                     image_tokens_per_frame: int | None = None) -> int:
+    """Config-charged estimate (the estimate_fallback ruler): text chars/4
+    plus the shared-config charge per image part (profile+size aware) and
+    per video frame pair. Used only when no exact tokenize count and no
+    actual usage reading are available - traced as such."""
     total = 0
     for m in messages:
         content = m.get("content", "")
@@ -190,9 +207,15 @@ def _estimate_tokens(messages: list[dict]) -> int:
                     continue
                 ptype = part.get("type", "")
                 if ptype in _VIDEO_PART_TYPES:
-                    total += _video_frames_estimate(part)
+                    total += _video_frames_estimate(
+                        part, model=model, config=config,
+                        image_tokens_per_frame=image_tokens_per_frame,
+                    )
                 elif ptype in ("image_url", "image_path", "image"):
-                    total += IMAGE_TOKEN_ESTIMATE
+                    total += image_token_charge(
+                        part, model=model, config=config,
+                        override=image_tokens_per_frame,
+                    )
                 elif ptype == "text":
                     total += len(part.get("text", "")) // 4
     return total
@@ -425,6 +448,10 @@ def run(
     compact_keep_turns: int = 6,
     context_tokens: int = 57_344,
     planned_max_tokens: int = 0,
+    token_counter: Callable[[list[dict]], int | None] | None = None,
+    model: str = "",
+    image_token_config: dict | None = None,
+    image_tokens_per_frame: int | None = None,
     summarize: Callable[[list[dict]], str] | None = None,
     tools_mode: bool = False,
     batch_capture: bool = False,
@@ -516,6 +543,19 @@ def run(
     ``planned_max_tokens=0`` (default, direct/library callers) keeps the
     historical margin-only trigger. Callers who know their cap (cli
     ``--max-tokens``) must pass it.
+    Tokenizer-exact pre-send count (runs 20261231T192952 /
+    20270101T113141): ``token_counter(messages)``, when given, returns
+    the exact prompt size of the messages ABOUT to be sent (server
+    /tokenize over text + shared-config image charges, see
+    provider.PromptTokenCounter); it replaces the stale last-usage
+    reading as the trigger input (``exact_prompt_tokens`` in compact
+    traces, ``prompt_token_source="tokenize"``) - the crash shape was
+    last_prompt 14,184 (safe) while the grown messages already cost
+    30,580. Without a counter (or when it returns None/raises) the
+    trigger falls back to last actual usage, then to the
+    config-charged estimate, traced "estimate_fallback". ``model`` /
+    ``image_token_config`` / ``image_tokens_per_frame`` resolve the
+    shared-config image charges for the estimate ruler.
     Tier order on trigger: (1) summarize-then-drop - the caller's
     ``summarize(segment)`` callable condenses the dropped segment (frames
     included) into a text summary inserted as a marked user message
@@ -609,8 +649,10 @@ def run(
         raise ValueError(f"context_tokens must be >= 0, got {context_tokens}")
     if planned_max_tokens < 0:
         raise ValueError(f"planned_max_tokens must be >= 0, got {planned_max_tokens}")
-    # HI-16 None-sentinel for the initial frame: None + capture =>
-    # default-on; an explicit False stays legal as the ablation.
+    if image_tokens_per_frame is not None and image_tokens_per_frame <= 0:
+        raise ValueError(f"image_tokens_per_frame must be > 0, got {image_tokens_per_frame}")
+    # HI-16 None-sentinel resolution: None + capture => default-on; an
+    # explicit False stays legal as the ablation (never fail loudly on it).
     want_initial = (capture is not None) if initial_frame is None else initial_frame
     if want_initial and capture is None:
         raise ValueError("initial_frame needs a capture function")
@@ -1086,6 +1128,9 @@ def run(
                 "batch_capture": bool(batch_capture),
                 "context_tokens": context_tokens,
                 "planned_max_tokens": planned_max_tokens,
+                "token_counter": token_counter is not None,
+                "model": model or None,
+                "image_tokens_per_frame": image_tokens_per_frame,
                 "compact_threshold_tokens": compact_threshold_tokens,
                 "compact_keep_turns": compact_keep_turns,
                 "summarize": summarize is not None,
@@ -1146,20 +1191,51 @@ def run(
                 # default 32768 against a 57344 window, prompt alone
                 # crossing ~21K already leaves no legal request.
                 headroom = margin + planned_max_tokens
-                est = _estimate_tokens(messages)
+
+                def _est(msgs: list[dict]) -> int:
+                    return _estimate_tokens(
+                        msgs, model=model, config=image_token_config,
+                        image_tokens_per_frame=image_tokens_per_frame,
+                    )
+
+                def _exact(msgs: list[dict]):
+                    """(count|None, error|None) from the token counter;
+                    a crashing counter degrades to the estimate path."""
+                    if token_counter is None:
+                        return None, None
+                    try:
+                        val = token_counter(msgs)
+                    except Exception as exc:
+                        return None, f"{type(exc).__name__}: {exc}"
+                    if isinstance(val, bool) or not isinstance(val, (int, float)) or val < 0:
+                        return None, None
+                    return int(val), None
+
+                # Tokenizer-exact pre-send count of THESE messages (the
+                # grown history), replacing the stale last-usage reading
+                # as trigger input when available.
+                exact_prompt, token_count_error = _exact(messages)
+                if exact_prompt is not None:
+                    prompt_token_source = "tokenize"
+                elif last_prompt is not None:
+                    prompt_token_source = "actual_last"
+                else:
+                    prompt_token_source = "estimate_fallback"
+                eff_prompt = exact_prompt if exact_prompt is not None else last_prompt
+                est = _est(messages)
                 need = False
                 trigger = "estimated"
-                if last_prompt is not None:
-                    if planned_max_tokens and last_prompt + planned_max_tokens + margin >= context_tokens:
+                if eff_prompt is not None:
+                    if planned_max_tokens and eff_prompt + planned_max_tokens + margin >= context_tokens:
                         need, trigger = True, "headroom"
-                    elif last_prompt + margin > context_tokens or last_prompt >= compact_threshold_tokens:
+                    elif eff_prompt + margin > context_tokens or eff_prompt >= compact_threshold_tokens:
                         need, trigger = True, "actual"
                 elif est > compact_threshold_tokens:
                     need = True
                 if est > context_tokens:
-                    need, trigger = True, "actual" if last_prompt is not None else "estimated"
+                    need, trigger = True, "actual" if eff_prompt is not None else "estimated"
                 if need:
-                    est_before, prompt_before = est, last_prompt
+                    est_before, prompt_before = est, eff_prompt
 
                     def _predicted(est_after: int) -> int:
                         if prompt_before is not None and est_before > 0:
@@ -1183,7 +1259,7 @@ def run(
                         tier_parts = ["summarize_then_drop"]
                         removed = sinfo["removed_messages"]
                         dropped = sinfo["segment_images"]
-                        est_after = _estimate_tokens(messages)
+                        est_after = _est(messages)
                         # Tier 3 (last resort): even summary+tail too big ->
                         # drop middle turns after summarization.
                         while (
@@ -1198,7 +1274,7 @@ def run(
                                 break
                             messages = cand3
                             removed += extra
-                            est_after = _estimate_tokens(messages)
+                            est_after = _est(messages)
                             tier_parts.append("drop_middle")
                     else:
                         # Tier 2: summary unavailable/failed -> v1 drop
@@ -1206,7 +1282,7 @@ def run(
                         if sinfo["attempted"]:
                             note = "summary_failed_fallback_drop"
                         cand, dropped = _strip_old_images(messages, compact_keep_turns)
-                        est_after = _estimate_tokens(cand)
+                        est_after = _est(cand)
                         if dropped and _predicted(est_after) + headroom <= context_tokens:
                             messages, tier_parts = cand, ["drop_images"]
                         else:
@@ -1215,7 +1291,7 @@ def run(
                             removed = 0
                             while True:
                                 cand2, removed_try = _compact(messages, kept)
-                                est_after = _estimate_tokens(cand2)
+                                est_after = _est(cand2)
                                 removed = removed_try
                                 if removed_try == 0 or kept <= 1 or _predicted(est_after) + headroom <= context_tokens:
                                     break
@@ -1223,8 +1299,19 @@ def run(
                             if removed:
                                 messages = cand2
                                 tier_parts.append("drop_middle")
+                    # Re-count the compacted history exactly when a
+                    # counter is in play: the fit verdict (and its trace)
+                    # then rest on tokenizer counts, not the scaled
+                    # estimate prediction.
+                    exact_after = None
+                    if exact_prompt is not None:
+                        exact_after, _recount_err = _exact(messages)
+                        if _recount_err and token_count_error is None:
+                            token_count_error = _recount_err
                     still_too_big = (
-                        _predicted(est_after) + headroom > context_tokens
+                        exact_after + headroom > context_tokens
+                        if exact_after is not None
+                        else _predicted(est_after) + headroom > context_tokens
                         if prompt_before is not None
                         else est_after > context_tokens
                     )
@@ -1234,10 +1321,14 @@ def run(
                             "tier": "+".join(tier_parts) or "none",
                             "trigger": trigger,
                             "prompt_tokens_before": prompt_before,
+                            "exact_prompt_tokens": exact_prompt,
+                            "prompt_token_source": prompt_token_source,
+                            "token_count_error": token_count_error,
                             "planned_max_tokens": planned_max_tokens,
                             "context_tokens": context_tokens,
                             "margin_tokens": margin,
                             "prompt_tokens_after_est": _predicted(est_after),
+                            "prompt_tokens_after_exact": exact_after,
                             "est_tokens_before": est_before,
                             "est_tokens_after": est_after,
                             "removed_messages": removed,
@@ -1318,8 +1409,12 @@ def run(
                     "kind": "compact", "turn": n, "tier": _tier,
                     "trigger": "actual",
                     "prompt_tokens_before": usage_state["last_prompt"],
-                    "est_tokens_before": _estimate_tokens(messages),
-                    "est_tokens_after": _estimate_tokens(_cand),
+                    "est_tokens_before": _estimate_tokens(
+                        messages, model=model, config=image_token_config,
+                        image_tokens_per_frame=image_tokens_per_frame),
+                    "est_tokens_after": _estimate_tokens(
+                        _cand, model=model, config=image_token_config,
+                        image_tokens_per_frame=image_tokens_per_frame),
                     "removed_messages": _removed,
                     "dropped_images": _dropped,
                     "kept_turns": _rec_keep,
@@ -1350,6 +1445,8 @@ def run(
                     "requested_max_tokens": _fit.get("requested_max_tokens"),
                     "sent_max_tokens": _fit.get("sent_max_tokens"),
                     "est_prompt_tokens": _fit.get("est_prompt_tokens"),
+                    "exact_prompt_tokens": _fit.get("exact_prompt_tokens"),
+                    "prompt_token_source": _fit.get("prompt_token_source"),
                     "context_tokens": _fit.get("context_tokens", context_tokens or None),
                     "fit_margin_tokens": _fit.get("fit_margin_tokens"),
                     "note": "fit_cap bound: sent max_tokens capped to fit context headroom",

@@ -15,7 +15,7 @@ import pytest
 from freefall import brain, evalharness, voice
 from freefall.model_log import ModelLog
 from freefall.prompt import VIDEO_FRAMES_RULES
-from freefall.provider import VideoEncodeError, video_part
+from freefall.provider import PROMPT_IMAGE_TOKEN_ESTIMATE, VideoEncodeError, video_part
 
 
 def scripted(replies):
@@ -241,10 +241,15 @@ def test_estimate_tokens_video_part_per_frame_pair():
         {"type": "text", "text": "abcd"},
         {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,x", "fps": 2.0, "max_frames": 6}},
     ]}]
-    # 1 text token (4 chars // 4) + 3 frame-pairs x 1200
-    assert brain._estimate_tokens(msgs) == 1 + 3 * brain.IMAGE_TOKEN_ESTIMATE
+    # 1 text token (4 chars // 4) + 3 frame-pairs x charge. The per-pair
+    # charge now comes from the shared image-token config (unknown model
+    # -> config default 2400; the legacy 1200 constant undercounted ~2x,
+    # runs 20261231T192952/20270101T113141), so pin the pair arithmetic
+    # with an explicit override and separately expect the default.
+    assert brain._estimate_tokens(msgs, image_tokens_per_frame=1200) == 1 + 3 * 1200
+    assert brain._estimate_tokens(msgs) == 1 + 3 * PROMPT_IMAGE_TOKEN_ESTIMATE
     msgs[0]["content"][1] = {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,x"}}
-    assert brain._estimate_tokens(msgs) == 1 + 2 * brain.IMAGE_TOKEN_ESTIMATE  # min clip 4
+    assert brain._estimate_tokens(msgs, image_tokens_per_frame=1200) == 1 + 2 * 1200  # min clip 4
 
 
 def test_strip_old_images_strips_video_parts():
