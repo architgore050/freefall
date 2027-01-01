@@ -244,6 +244,94 @@ def test_vm_computer_capture_error_and_unopened_run(tmp_path):
         vm.capture()
 
 
+# -- VmComputer single-VM reuse (pinned guest, snapshot reset, sweep) --------
+
+_PINNED_QCOW2 = "/home/user/projects/ai-stack/evals/osworld/docker_vm_data/Ubuntu.qcow2"
+
+
+def test_vm_computer_pins_single_guest_on_persistent_disk():
+    vm = VmComputer()
+    assert Path(vm.path_to_vm) == computer.VM_QCOW2_DEFAULT
+    assert Path(vm.vm_data_dir) == computer.VM_DATA_DIR_DEFAULT
+    assert not computer._is_tmp_path(Path(vm.path_to_vm))
+    with pytest.raises(ValueError, match="/tmp"):
+        VmComputer(path_to_vm="/tmp/Ubuntu.qcow2")
+    with pytest.raises(ValueError, match="/tmp"):
+        VmComputer(vm_data_dir="/tmp/vm-data")
+
+
+class _ResettableFakeEnv(_FakeEnv):
+    """reset() swaps the controller, like a docker snapshot-restore reboot."""
+
+    def __init__(self):
+        super().__init__()
+        self.reset_calls: list = []
+
+    def reset(self, task_config=None):
+        self.reset_calls.append(task_config)
+        self.controller = _FakeOSWorldController()
+        return {}
+
+
+def test_vm_computer_reset_to_setup_snapshot_rebinds_controller(tmp_path):
+    env = _ResettableFakeEnv()
+    cfg = {"id": "t1", "instruction": "x"}
+    vm = VmComputer(tmp_path / "frames", env=env, task_config=cfg, sweep_on_close=False)
+    with pytest.raises(RuntimeError, match="not open"):
+        vm.reset_to_setup_snapshot()
+    vm.open()  # task_config reset #1
+    first_controller = vm.controller
+    vm.reset_to_setup_snapshot()  # restore between trials: reset #2
+    assert env.reset_calls == [cfg, cfg]
+    assert vm.controller is env.controller and vm.controller is not first_controller
+    assert vm.executor.controller is env.controller
+    assert vm.run(parse("click 500 500")[0]).startswith("clicked")
+    assert env.controller.actions == [{"action_type": "CLICK", "x": 960, "y": 540}]
+
+
+class _FakeContainer:
+    def __init__(self, cid, status, sources):
+        self.id = cid
+        self.status = status
+        self.attrs = {"Mounts": [{"Source": s, "Destination": "/System.qcow2"} for s in sources]}
+        self.removed_with = None
+
+    def remove(self, force=False, v=False):
+        self.removed_with = (force, v)
+
+
+class _FakeDockerClient:
+    def __init__(self, containers):
+        self._containers = containers
+        self.list_calls = 0
+        self.containers = self
+
+    def list(self, all=False):  # noqa: A002 - docker-py signature
+        self.list_calls += 1
+        return list(self._containers)
+
+
+def test_vm_computer_close_sweeps_only_exited_containers_for_pinned_image(tmp_path):
+    leftovers = [
+        _FakeContainer("exited-pinned", "exited", [_PINNED_QCOW2]),
+        _FakeContainer("running-pinned", "running", [_PINNED_QCOW2]),
+        _FakeContainer("exited-other", "exited", ["/somewhere/else.qcow2"]),
+        _FakeContainer("created-pinned", "created", [_PINNED_QCOW2]),
+    ]
+    client = _FakeDockerClient(leftovers)
+    env = _FakeEnv()
+    vm = VmComputer(
+        tmp_path / "frames", env=env, path_to_vm=_PINNED_QCOW2, docker_client=client
+    )
+    vm.open()
+    vm.close()
+    vm.close()  # idempotent: no second sweep, env closed once
+    assert env.closed == 1 and client.list_calls == 1
+    removed = [c.id for c in leftovers if c.removed_with is not None]
+    assert removed == ["exited-pinned", "created-pinned"]
+    assert all(c.removed_with == (True, True) for c in leftovers if c.removed_with)
+
+
 # -- CLI flag / _Session selection (parity) ----------------------------------
 
 def _session_args(tmp_path, **over):

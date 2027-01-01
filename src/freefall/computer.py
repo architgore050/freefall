@@ -43,6 +43,69 @@ from .commands import Command, suffix_for
 # evals/osworld/run_local.sh + local_preflight.py).  Overridable per-instance.
 OSWORLD_DIR_DEFAULT = Path.home() / "projects" / "ai-stack" / "evals" / "osworld"
 
+# SINGLE reusable guest, pinned on persistent disk (never /tmp, never a
+# per-run clone): the one-time setup image and its named setup snapshot
+# (``snapshot_name``, default ``init_state``) live here and are KEPT.
+# One-time setup (already done on this host; redo only if the base is lost):
+# download Ubuntu.qcow2 into this dir (see OSWorld docker manager
+# ``get_vm_path`` / ``SETUP_GUIDELINE.md``), boot it once via the docker
+# provider, finish guest setup, stop cleanly.  For snapshot-capable
+# providers the restore point is created on this file, e.g.
+# ``qemu-img snapshot -c init_state Ubuntu.qcow2``; the Docker provider has
+# no qcow2-snapshot API (``save_state`` is NotImplemented, revert = stop +
+# remove(v=True)), so there the read-only bind-mount of this very file IS
+# the restore point: guest writes land in the container's anonymous
+# ``/storage`` volume and are discarded with it, the base stays pristine.
+VM_DATA_DIR_DEFAULT = OSWORLD_DIR_DEFAULT / "docker_vm_data"
+VM_QCOW2_DEFAULT = VM_DATA_DIR_DEFAULT / "Ubuntu.qcow2"
+
+
+def _is_tmp_path(path: Path) -> bool:
+    tmp = Path("/tmp").resolve()
+    p = Path(path)
+    try:
+        p = p.resolve()
+    except OSError:
+        pass
+    return p == tmp or tmp in p.parents
+
+
+def _sweep_leftover_vm_containers(qcow2_path, client=None) -> list[str]:
+    """Remove exited OSWorld containers left behind by crashed/killed runs.
+
+    A run that is killed before ``DesktopEnv.close()`` never reaches the
+    docker provider's ``stop_emulator`` (``remove(v=True)``), leaving an
+    exited container plus its anonymous ``/storage`` volume (~34 GB
+    apparent each on this host) behind — that was the per-run disk growth.
+    Only *stopped* containers bind-mounting exactly ``qcow2_path`` are
+    removed (``force=True, v=True`` drops their anonymous volumes; the
+    bind-mounted base image is never touched).  Running containers are
+    never touched.  Returns removed container ids; best-effort per
+    container (one failure does not abort the sweep).
+    """
+    if client is None or not qcow2_path:
+        return []
+    target = str(Path(qcow2_path).expanduser())
+    try:
+        target_resolved = str(Path(target).resolve())
+    except OSError:
+        target_resolved = target
+    removed: list[str] = []
+    for container in client.containers.list(all=True):
+        status = str(getattr(container, "status", "") or "").lower()
+        if status not in ("exited", "created", "dead"):
+            continue
+        mounts = (getattr(container, "attrs", None) or {}).get("Mounts") or []
+        sources = {str(m.get("Source", "")) for m in mounts if isinstance(m, dict)}
+        if target not in sources and target_resolved not in sources:
+            continue
+        try:
+            container.remove(force=True, v=True)
+            removed.append(str(getattr(container, "id", "?")))
+        except Exception:
+            continue  # best-effort: a stuck leftover must not mask close()
+    return removed
+
 
 class OSWorldCaptureError(RuntimeError):
     """The VM controller returned no screenshot bytes."""
@@ -352,6 +415,16 @@ class VmComputer:
     ``open()`` so its setup (e.g. opening the initial page/app) happens
     through OSWorld's own setup machinery.
 
+    Reuse contract (one VM, kept on disk): ONE ``DesktopEnv`` boot serves a
+    whole batch; between trials call :meth:`reset_to_setup_snapshot`
+    (restores the named setup snapshot / docker setup base without cloning
+    or copying the guest image).  The base image is pinned at
+    ``vm_data_dir/Ubuntu.qcow2`` (default ``VM_QCOW2_DEFAULT`` under
+    ``evals/osworld/docker_vm_data`` — persistent disk, never ``/tmp``);
+    ``close()`` removes the per-run container + anonymous volumes and
+    sweeps exited leftovers from killed runs, but NEVER deletes the base
+    qcow2 or its setup snapshot.
+
     ``env``/``controller``/``env_factory`` are injection seams for tests
     (duck-typed fakes, like the existing OSWorld controller tests); with
     none given, ``DesktopEnv`` is imported lazily from the OSWorld checkout
@@ -378,6 +451,9 @@ class VmComputer:
         env_screen_size: tuple[int, int] = (1920, 1080),
         path_to_vm: str | None = None,
         osworld_dir: Path | str | None = None,
+        vm_data_dir: Path | str | None = None,
+        docker_client=None,
+        sweep_on_close: bool = True,
     ):
         self.frames_dir = (
             Path(frames_dir).expanduser().resolve()
@@ -396,8 +472,25 @@ class VmComputer:
         self.action_space = action_space
         self.snapshot_name = snapshot_name
         self.env_screen_size = (int(env_screen_size[0]), int(env_screen_size[1]))
-        self.path_to_vm = path_to_vm
         self.osworld_dir = Path(osworld_dir).expanduser() if osworld_dir else OSWORLD_DIR_DEFAULT
+        # Pinned single-guest config: docker runs default to the ONE setup
+        # image on persistent disk; a /tmp guest path is refused outright
+        # (per-run /tmp clones are exactly the disk-growth bug this fixes).
+        self.vm_data_dir = (
+            Path(vm_data_dir).expanduser()
+            if vm_data_dir is not None
+            else (self.osworld_dir / "docker_vm_data" if osworld_dir else VM_DATA_DIR_DEFAULT)
+        )
+        if _is_tmp_path(self.vm_data_dir):
+            raise ValueError(f"vm_data_dir must be on persistent disk, not /tmp: {self.vm_data_dir}")
+        if path_to_vm is None and provider_name == "docker":
+            path_to_vm = str(self.vm_data_dir / "Ubuntu.qcow2")
+        if path_to_vm is not None and _is_tmp_path(Path(path_to_vm)):
+            raise ValueError(f"VM image path must be on persistent disk, not /tmp: {path_to_vm}")
+        self.path_to_vm = path_to_vm
+        self._docker_client = docker_client  # injection seam (tests); None = lazy real client
+        self.sweep_on_close = sweep_on_close
+        self._controller_injected = controller is not None
         self.executor: OSWorldExecutor | None = None
         self._closed = False
 
@@ -424,15 +517,20 @@ class VmComputer:
         finally:
             os.chdir(prev)
 
-    def open(self) -> None:
-        if self.executor is not None:
-            return
-        if self.env is None:
-            self.env = self._env_factory() if self._env_factory else self._default_env()
-        if self.task_config is not None:
-            self.env.reset(self.task_config)
-        controller = self.controller if self.controller is not None else self.env.controller
+    def _attach_env(self) -> None:
+        """(Re)bind the executor to the env's current controller.
+
+        A snapshot restore may reboot the guest and replace
+        ``env.controller``; an explicitly injected controller wins only
+        until the first restore (after that the env's controller is the
+        live one).
+        """
+        if self._controller_injected and self.controller is not None:
+            controller = self.controller
+        else:
+            controller = self.env.controller
         self.controller = controller
+        self._controller_injected = False
         size = self._screen_size
         if size is None:
             try:
@@ -441,7 +539,46 @@ class VmComputer:
                 size = None  # executor queries the controller lazily (existing behaviour)
         self.executor = OSWorldExecutor(controller, self.frames_dir, size, real_wait=self.real_wait)
         self._closed = False
+
+    def open(self) -> None:
+        if self.executor is not None:
+            return
+        if self.env is None:
+            self.env = self._env_factory() if self._env_factory else self._default_env()
+        if self.task_config is not None:
+            self.env.reset(self.task_config)
+        self._attach_env()
         print(f"computer: vm ({self.provider_name}/{self.os_type}, snapshot={self.snapshot_name})")
+
+    def reset_to_setup_snapshot(self) -> None:
+        """Restore the guest to the named setup snapshot between trials.
+
+        ``DesktopEnv.reset`` reverts to ``snapshot_name`` when the env has
+        been used (docker provider: stop + ``remove(v=True)``, then one
+        fresh container booted from the same pinned read-only base image —
+        no image clone/copy, no new snapshot dirs; the base qcow2 and its
+        setup snapshot stay on disk untouched).  The executor is rebound
+        to the (possibly replaced) controller afterwards.
+        """
+        if self.executor is None or self.env is None:
+            raise RuntimeError("VM computer is not open")
+        reset = getattr(self.env, "reset", None)
+        if reset is None:
+            raise RuntimeError("VM env has no reset(); cannot restore the setup snapshot")
+        reset(self.task_config)
+        self._attach_env()
+
+    def _resolve_docker_client(self):
+        if self._docker_client is not None:
+            return self._docker_client
+        try:
+            import docker
+        except Exception:
+            return None  # OSWorld venv provides it; freefall venv does not
+        try:
+            return docker.from_env()
+        except Exception:
+            return None
 
     def close(self) -> None:
         if self._closed:
@@ -451,6 +588,13 @@ class VmComputer:
             close = getattr(self.env, "close", None)
             if close is not None:
                 close()
+        # Remove per-run leftovers from killed runs (exited containers +
+        # their anonymous /storage volumes).  The pinned base qcow2 is a
+        # bind mount and is never deleted by the sweep.
+        if self.sweep_on_close and self.provider_name == "docker" and self.path_to_vm:
+            removed = _sweep_leftover_vm_containers(self.path_to_vm, self._resolve_docker_client())
+            if removed:
+                print(f"computer: vm sweep removed {len(removed)} leftover container(s)")
 
     def capture(self, path: Path | None = None) -> Path:
         if self.executor is None:
